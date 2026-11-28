@@ -18,6 +18,8 @@ on the build server:
 | `F:\qt-rt\sdk\qt6-arm32-static` | static arm32 qtbase, /MT, thinlto + pgo (counts from the surface 2), use this one |
 | `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing) |
 | `F:\qt-rt\sdk\qt6-arm32-static-instr` | the counting build for profiling runs (apps linked with it write .profraw) |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), thinlto, no pgo yet |
+| `F:\qt-rt\sdk\qt6-x86-static-gl-test` | the gl sdk as x86, to run the gl tests on this server with venetium's x86 angle (test only) |
 
 static qt, static crt (/MT): rt 8.1 has no ucrt unless it was updated, so nothing needs
 vcruntime, msvcp or ucrtbase. an app is one exe that only imports windows system dlls.
@@ -75,8 +77,33 @@ what 8.1 has. on top of that: per monitor dpi v1 when v2 is missing, the gdi fon
 
 test switch: `QT_RT_FORCE_WIN81_FALLBACKS=1` makes a qt app take the 8.1 paths on a windows 10/11 pc.
 
-qt quick: qt's d3d11 backend needs shader model 5, the tegras have feature level 9_1, and qt 6 has no
-angle/egl path any more. so qt quick only works with its software renderer (`QT_QUICK_BACKEND=software`).
+qt quick: qt's d3d11 backend needs shader model 5, and the tegras have feature level 9_1. in
+`qt6-arm32-static` qt quick only has its software renderer; the gl sdk below draws it on the gpu.
+
+## gpu (the gl sdk)
+
+`F:\qt-rt\sdk\qt6-arm32-static-gl` draws qt quick and QOpenGLWidget on the gpu. qt 6 dropped angle in 2020.
+patch 0004 brings it back into the windows platform plugin (ported from krita's qt 6 fork), and
+`patches\qtdeclarative` makes qt quick use it on arm32. the plan and the research: `docs\gpu-plan.md`.
+
+- angle comes from venetium (the v1.4 rt 8.x package): `angle\libEGL.dll` and `angle\libGLESv2.dll` in the
+  sdk. put both next to the app's exe. qt loads them at run time, so the exe doesn't import them, and an app
+  without them still starts (qt quick then uses its software renderer). d3dcompiler_47.dll comes with windows.
+- the backend: a d3d11 device at feature level 9_3 or better (adreno) -> angle on d3d11, else (the tegras
+  stop at 9_1) angle on d3d9, opengl es 2.0 with shader model 2. `QT_ANGLE_PLATFORM=d3d9|d3d11|warp` picks one.
+- qt quick on arm32 asks for opengl es instead of d3d11. `QT_QUICK_BACKEND=software` still works.
+- angle on d3d9 can have no depth or stencil renderbuffers. then qt quick layers (layer.enabled,
+  ShaderEffectSource) and QQuickWidget render without one (still right, a bit more overdraw), and the log says
+  `Qt RT: layers render without a depth-stencil buffer here`.
+- the qml jit runs on arm32 windows now. qt's jit writes thumb-2 code anyway, it was only switched off for
+  windows. `QV4_FORCE_INTERPRETER=1` turns it off.
+- plain widgets still paint on the cpu, like in every qt 6 build. widgets apps (fort) stay on
+  `qt6-arm32-static`: it's smaller and has pgo.
+- test switch: `QT_RT_FORCE_ARM32_GL=1` makes an x86 or x64 qt take the arm32 paths. with it the x86 test sdk
+  runs the gl tests on this server (d3d11, warp, d3d9 with es 2.0, no angle dlls, software).
+
+apps: link `Qt6::Quick`, `Qt6::QuickControls2`, `Qt6::OpenGLWidgets` and so on as usual. `qt_add_shaders` needs
+`find_package(Qt6 COMPONENTS ShaderTools)` (qsb runs on the host).
 
 ## build qt
 
@@ -98,10 +125,17 @@ scripts\pgo-build.ps1 -Profdata <file> -Tag <t>    pgo build -> the sdk (the thi
 scripts\rebuild-all.ps1 -Tag <t> [-Kits <n>]       everything again from fresh build dirs (after a flag change)
 tools\make-bench-kit.py <name>                     tour thinlto vs pgo on the tablet
 scripts\x64-test-configure.cmd + tests\run-x64-checks.ps1   the 8.1 paths on this server (x64, test only)
+scripts\gl-host-build.ps1                  host qtshadertools + qtdeclarative (qsb, qmlcachegen, ...) into host-x64
+scripts\gl-build.ps1 -Mode arm32|x86       the gl sdk: qtbase (F:\qt-rt\src-gl, with 0004), qtshadertools,
+                                           qtdeclarative, the angle dlls; build dirs on D:\qt-rt-build
+scripts\build-gl-tests.cmd arm32|x86       tests\qtrt-quick + tests\qtrt-glwidget against the gl sdk
+tests\run-gl-checks.ps1                    the x86 gl tests on this server
+tools\make-gl-kit.py <name>                gpu kit -> C:\handoff\<name>.zip
 ```
 
 the patches go on the official tarball with `git -c core.autocrlf=false apply` in the order of
-`patches\qtbase\series.txt`.
+`patches\qtbase\series.txt` (0004 only for the gl sdk), and `patches\qtdeclarative\series.txt` on the
+qtdeclarative tarball.
 
 ## licence
 

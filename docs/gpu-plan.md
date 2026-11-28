@@ -1,0 +1,118 @@
+# gpu for qt on rt: the plan
+
+research done 2026-11-28 (7 sonnet researchers, every claim checked again by hand in the 6.12.1 sources,
+on github and on the dlls). the estimates are not measured.
+
+## status (2026-11-28)
+
+step 1 is done, the same day: the gl sdk builds (`F:\qt-rt\sdk\qt6-arm32-static-gl`), patch 0004 and
+`patches\qtdeclarative` are exported, and they turn the official tarballs into exactly the trees that were built.
+the x86 test sdk runs every gl test on this server: angle d3d11 (es 3.0), angle d3d9 (es 2.0, like the tegra),
+no angle dlls (falls back to the software renderer), software renderer, x86 without the switch (qt's own d3d11).
+the server has no gpu, so angle runs on microsoft's software rasterizer here: fps from the server mean nothing.
+
+found on the way and fixed:
+- qtopengl called desktop gl directly once egl was on: apps would have imported opengl32.dll. three more krita
+  commits (731ab8bba8, 8ec599f593, 7f50d93a7f). no installed qt library has a direct gl or egl call now.
+- angle on d3d9 has no depth or stencil renderbuffers when the driver can't make d24s8 depth textures
+  (`renderer9_utils.cpp`), as on this server. every qt quick layer failed. now the gles2 rhi drops a separate
+  stencil it can't attach, and layers and QQuickWidget render without depth-stencil in that case.
+- `QT_ANGLE_PLATFORM` alone was ignored, a unity build clash in krita's code, a garbled warning.
+- the qml jit already writes thumb-2 code (webkit's MacroAssemblerARMv7); windows arm32 only needed the configure
+  switch and an instruction cache flush. it's on in the gl sdk. the a32 -> thumb-2 patcher from v8-thumb2-rt is
+  not needed.
+
+next: the device kit `C:\handoff\qtrt-gl-1.zip` on both tablets (step 3). what it answers: the angle backend the
+probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
+`GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
+gpu vs software renderer fps, and the qml jit vs the interpreter.
+
+## what draws today
+
+- widgets: the cpu paints into an image (raster engine), then gdi copies it to the window. dwm puts the
+  windows together on the gpu. it is like this in every qt 6 windows build.
+- qt quick: not built yet. on these tablets only its software backend can run. qt's d3d11 backend needs
+  shader model 5 (feature level 11): it test-creates a vs_5_0 shader and compiles everything as vs_5_0 /
+  ps_5_0 (qrhid3d11.cpp). the tegras have d3d11 only at 9_1, adreno at 9_3. when d3d11 fails, qt quick
+  tries warp, then shows an error box and quits.
+- opengl: off in our sdk. qt 6 removed angle in 2020 (commit 752497910b). its windows plugin only knows
+  wgl (opengl32.dll), and configure refuses opengl es2 on windows.
+
+## who gains
+
+- qt quick (qml) apps: a lot. animation, scrolling and transitions move from the cpu to the gpu.
+- QOpenGLWidget / QRhiWidget apps: they can run at all.
+- plain widgets apps like fort: almost nothing. widgets paint on the cpu in every qt 6 setup.
+  QT_WIDGETS_RHI only moves the last copy to the gpu, and on tegra the texture upload per frame likely
+  costs more than the gdi copy. fort keeps using the current sdk.
+
+## the route: angle
+
+what we already have:
+
+- angle for arm32 from the venetium v1.4 rt 8.x package (venetium-150.0.7871.226-win8-8.1-arm32-thumb2.zip):
+  libEGL.dll, libGLESv2.dll, d3dcompiler_47.dll, copied to `F:\qt-rt\work\angle-v14`. subsystem 6.02, and
+  check-pe finds every import in the rt 8.1 dlls. libGLESv2 exports 1773 names (all of gles 2 and 3, the
+  egl entry points, eglGetPlatformDisplayEXT). it has both backends: d3d9 for the tegra (shader model 2,
+  venetium 0033 picks ps_2_a / ps_2_b) and d3d11 at 9_3 for adreno (0045, 0065, 0068, 0069). bsd-3 licence.
+  - sha256 libEGL 70fca17a..., libGLESv2 8bf5a08b..., d3dcompiler_47 0b382d5c...
+  - not the dlls in `F:\cr\src\out\arm-pgo`: that build says subsystem 10.0 (venetium 0064 is not in that
+    tree now), and rt 8.1 refuses an exe that asks for 10.0.
+- krita's qt 6.11.3 fork: github.com/dimula73/qtbase, branch for-krita/6.11.3, 92 commits on top of
+  v6.11.3. its angle commits bring the egl context back into the windows plugin. the code carries qt's own
+  licence header (lgpl-3 / gpl-2 / gpl-3). gl stays loaded at run time: an app that never uses gl never
+  loads libEGL / libGLESv2.
+  - take: f5a65b7761 (recover angle, 22 files), 72a68d87fd, 927cee712e, 02216d26ba, 1efb3f6434,
+    261c23275e, 1a543f2832, 77d2b02daf, 70086804f9.
+  - maybe, if the others need them to apply: 7ad4a8bc17 (color space for es), 95bb9c74f1 (drops the
+    opengl-dynamic define).
+  - not diffed against 6.12.1 yet. krita ships x64 only, so arm32, rt 8.1, d3d9 and 9_x are new for it.
+- qt's gles2 rhi backend runs on plain es 2.0 (qrhigles2.cpp says so), and qt quick bakes its shaders as
+  glsl 100es by default (Qt6ShaderToolsMacros.cmake). so qt quick needs no qt code change for es 2.0.
+
+what we add:
+
+- pick the angle backend like venetium 0045 does: a d3d11 device at 9_3 or better -> d3d11, else d3d9.
+  QT_ANGLE_PLATFORM=d3d9 / d3d11 / warp overrides it.
+- qt quick on arm32 asks for opengl first (qt asks for d3d11 on windows), and falls back to the software
+  backend when gl fails, so a qml app always starts.
+- no static import of libEGL / libGLESv2 in any exe (check-pe on every test exe).
+- the qml engine has no jit on windows arm32 (qt allows the arm jit only on linux, android, ios, qnx,
+  vxworks). qml runs as bytecode plus qmlcachegen's ahead-of-time code. that is a cpu cost, not a gpu one.
+
+the builds:
+
+- a new sdk folder, `F:\qt-rt\sdk\qt6-arm32-static-gl`: qtbase with gl + egl, then qtshadertools and
+  qtdeclarative, thinlto. the current `qt6-arm32-static` stays as it is.
+- host-x64 gets qtshadertools and qtdeclarative (qsb, qmlcachegen and the other host tools).
+- server tests need an x86 test build: the only non-arm angle on the server is venetium's x86 one
+  (`F:\cr\src\out\x86-rt21`). it covers the egl plumbing and es 2.0 on warp. d3d9 runs on the server only
+  while his rdp session is connected, and the 9_3 paths only run on arm32, so those wait for the tablets.
+
+## steps
+
+1. port the krita commits onto 6.12.1 (patch 0004) plus our backend pick, build the gl sdk for arm32 and
+   x86, and qtshadertools + qtdeclarative. about 3 to 5 days.
+2. server tests: a qt quick test app and a QOpenGLWidget test on the x86 build (warp, es 2.0 forced).
+   about 2 days.
+3. device kit: the same tests with an fps counter and the crash log, each run on d3d9, d3d11 and the
+   software backend, on the surface rt (8.1) and the surface 2.
+4. shader limits: a qt quick shader that does not fit shader model 2 or 9_3 gets a fix or a fallback.
+   likely ones: outlined or styled distance field text, qt quick shapes, the multieffect blur.
+5. pgo again, with a profile that covers qt quick.
+
+all together about 2 to 4 weeks, with 2 or 3 device rounds.
+
+## not first: qt's own d3d11 at 9_x
+
+qt's d3d11 backend would need a level-9 smoke test, level-9 shader targets (vs_4_0_level_9_1), level-9
+profiles in qsb, every qt quick shader rebuilt, and many feature level 11 limits reworked (about 400 to
+800 lines). it would only help adreno (9_3). d3d11 at 9_1 on the tegra is unproven, and venetium never
+used d3d11 there. maybe later, for the lumias.
+
+## risks
+
+- this angle has only run inside chromium's gpu process. a plain win32 app on the tegra or adreno is new.
+- qt quick's shaders at shader model 2 are untested.
+- the tegra 3 max texture size is 2048.
+- angle windows can flicker while resizing. krita carries workarounds (02216d26ba, 1a543f2832, 77d2b02daf).

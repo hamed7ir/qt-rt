@@ -5,13 +5,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Log,
     [int]$Seconds = 1500,
     [int]$Jobs = 8,
-    [ValidateSet('x64', 'none')][string]$VsEnv = 'none',
+    [ValidateSet('x64', 'x64_x86', 'none')][string]$VsEnv = 'none',
     [string]$Target = ''
 )
 $vs = 'D:\Program Files\vs22buildtools\VC\Auxiliary\Build\vcvarsall.bat'
 $ninja = 'D:\Program Files\vs22buildtools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
 $run = "`"$ninja`" -C `"$BuildDir`" -j $Jobs $Target"
-if ($VsEnv -eq 'x64') { $run = "call `"$vs`" x64 >nul && $run" }
+if ($VsEnv -ne 'none') { $run = "call `"$vs`" $VsEnv >nul && $run" }
 "=== chunk start $(Get-Date -Format s) jobs=$Jobs limit=${Seconds}s target='$Target'" | Add-Content -Encoding utf8 $Log
 $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d', '/s', '/c', "`"$run >> `"$Log`" 2>&1`"" -PassThru -WindowStyle Hidden
 if (-not $p.WaitForExit($Seconds * 1000)) {

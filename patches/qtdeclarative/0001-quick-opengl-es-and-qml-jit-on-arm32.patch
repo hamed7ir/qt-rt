@@ -1,0 +1,205 @@
+Qt RT SDK: the gl sdk: on 32-bit ARM Windows Qt Quick defaults to OpenGL ES (ANGLE) instead of Direct3D 11 (Qt's D3D11 backend needs shader model 5, the GPUs stop at feature level 9_x), and uses the software renderer when no OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render without a depth-stencil buffer when one can't be attached (ANGLE on D3D9 can have no depth or stencil renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, and cacheFlush() gets FlushInstructionCache
+
+diff --git a/src/3rdparty/masm/assembler/ARMv7Assembler.h b/src/3rdparty/masm/assembler/ARMv7Assembler.h
+index e2a862c..fefcc6a 100644
+--- a/src/3rdparty/masm/assembler/ARMv7Assembler.h
++++ b/src/3rdparty/masm/assembler/ARMv7Assembler.h
+@@ -48,6 +48,10 @@
+ #include <cacheLib.h>
+ #endif
+ 
++#if OS(WINDOWS)
++#include <QtCore/qt_windows.h> // Qt RT: FlushInstructionCache in cacheFlush() (Windows on 32-bit ARM)
++#endif
++
+ namespace JSC {
+ 
+ namespace ARMRegisters {
+@@ -2381,6 +2385,10 @@ public:
+ #elif OS(VXWORKS)
+         ::cacheFlush(DATA_CACHE, code, size);
+         ::cacheInvalidate(INSTRUCTION_CACHE, code, size);
++#elif OS(WINDOWS)
++        // Qt RT: Windows on 32-bit ARM (Surface RT / 2, Lumia): write back the data cache and invalidate the
++        // instruction cache for the new code
++        ::FlushInstructionCache(::GetCurrentProcess(), code, size);
+ #else
+ #error "The cacheFlush support is missing on this platform."
+ #endif
+diff --git a/src/qml/configure.cmake b/src/qml/configure.cmake
+index 1e19641..a6812de 100644
+--- a/src/qml/configure.cmake
++++ b/src/qml/configure.cmake
+@@ -96,7 +96,7 @@ qt_feature("qml-jit" PRIVATE
+     AUTODETECT NOT IOS AND NOT TVOS
+     CONDITION ( ( TEST_architecture_arch STREQUAL i386 AND QT_FEATURE_sse2 ) OR
+         ( TEST_architecture_arch STREQUAL x86_64 AND QT_FEATURE_sse2 ) OR
+-        ( TEST_architecture_arch STREQUAL arm AND TEST_arm_fp AND TEST_arm_thumb AND ( ANDROID OR LINUX OR IOS OR TVOS OR QNX OR VXWORKS ) ) OR
++        ( TEST_architecture_arch STREQUAL arm AND TEST_arm_fp AND TEST_arm_thumb AND ( ANDROID OR LINUX OR IOS OR TVOS OR QNX OR VXWORKS OR WIN32 ) ) OR
+         ( TEST_architecture_arch STREQUAL arm64 AND TEST_arm_fp AND ( ANDROID OR LINUX OR IOS OR TVOS OR QNX OR INTEGRITY OR VXWORKS ) ) )
+ )
+ # special case begin
+diff --git a/src/quick/scenegraph/qsgcontextplugin.cpp b/src/quick/scenegraph/qsgcontextplugin.cpp
+index 61600a7..15ca606 100644
+--- a/src/quick/scenegraph/qsgcontextplugin.cpp
++++ b/src/quick/scenegraph/qsgcontextplugin.cpp
+@@ -15,6 +15,12 @@
+ #include <QtGui/private/qguiapplication_p.h>
+ #include <QtGui/qpa/qplatformintegration.h>
+ 
++#if defined(Q_OS_WIN) && QT_CONFIG(opengl)
++#include <QtCore/private/qwin81compat_p.h>
++#include <QtGui/qopenglcontext.h>
++#include <QtQuick/private/qsgrhisupport_p.h>
++#endif
++
+ QT_BEGIN_NAMESPACE
+ 
+ QSGContextPlugin::QSGContextPlugin(QObject *parent)
+@@ -119,6 +125,20 @@ QSGAdaptationBackendData *contextFactory()
+                 requestedBackend = QLatin1String("software");
+         }
+ 
++#if defined(Q_OS_WIN) && QT_CONFIG(opengl)
++        // Qt RT: on Windows ARM32 (or QT_RT_FORCE_ARM32_GL=1) the GPU path is OpenGL ES through ANGLE (libEGL.dll and libGLESv2.dll
++        // next to the exe). When that is missing or does not start, use the software renderer instead of
++        // stopping with "Failed to initialize graphics backend". Only when nothing was asked for.
++        if (QWin81Compat::arm32GlPaths() && requestedBackend.isEmpty()
++            && QSGRhiSupport::instance()->rhiBackend() == QRhi::OpenGLES2) {
++            QOpenGLContext probe;
++            if (!probe.create()) {
++                qWarning("Qt RT: no OpenGL ES (ANGLE), Qt Quick uses the software renderer");
++                requestedBackend = QLatin1String("software");
++            }
++        }
++#endif
++
+         // This is handy if some of the logic above goes wrong and we select
+         // e.g. the software backend when it is not desired.
+         if (requestedBackend == QLatin1String("rhi"))
+diff --git a/src/quick/scenegraph/qsgrhilayer.cpp b/src/quick/scenegraph/qsgrhilayer.cpp
+index b580e8b..8121de5 100644
+--- a/src/quick/scenegraph/qsgrhilayer.cpp
++++ b/src/quick/scenegraph/qsgrhilayer.cpp
+@@ -245,6 +245,11 @@ void QSGRhiLayer::clearMainTexture()
+     }
+ }
+ 
++// Qt RT: set when a layer render target with a depth-stencil buffer could not be made (ANGLE on Direct3D 9 can
++// have no depth or stencil renderbuffers at all: it wants D24S8 depth textures for them). Then layers render
++// without one, in RenderMode2DNoDepthBuffer (back to front, correct without depth), instead of not at all.
++static bool qtrt_layersWithoutDepthStencil = false;
++
+ void QSGRhiLayer::grab()
+ {
+     if (!m_item || m_pixelSize.isEmpty()) {
+@@ -282,7 +287,8 @@ void QSGRhiLayer::grab()
+         // not imply not having a depth/stencil attachment for the render
+         // target! The env.var serves as a hard switch, on the other hand, and
+         // that will likely break 3D for instance but that's fine)
+-        static bool depthBufferEnabled = qEnvironmentVariableIsEmpty("QSG_NO_DEPTH_BUFFER");
++        static bool depthBufferEnvEnabled = qEnvironmentVariableIsEmpty("QSG_NO_DEPTH_BUFFER");
++        const bool depthBufferEnabled = depthBufferEnvEnabled && !qtrt_layersWithoutDepthStencil; // Qt RT
+ 
+         if (m_recursive && m_texture) {
+             if (m_prevTexture != m_texture)
+@@ -340,6 +346,14 @@ void QSGRhiLayer::grab()
+             }
+             m_rt->setRenderPassDescriptor(m_rtRp);
+             if (!m_rt->create()) {
++                // Qt RT: once more without the depth-stencil buffer (see qtrt_layersWithoutDepthStencil)
++                if (depthBufferEnabled) {
++                    qWarning("Qt RT: layers render without a depth-stencil buffer here");
++                    qtrt_layersWithoutDepthStencil = true;
++                    releaseResources();
++                    grab();
++                    return;
++                }
+                 qWarning("Failed to build texture render target for layer");
+                 releaseResources();
+                 return;
+@@ -384,6 +398,14 @@ void QSGRhiLayer::grab()
+             }
+             m_rt->setRenderPassDescriptor(m_rtRp);
+             if (!m_rt->create()) {
++                // Qt RT: once more without the depth-stencil buffer (see qtrt_layersWithoutDepthStencil)
++                if (depthBufferEnabled) {
++                    qWarning("Qt RT: layers render without a depth-stencil buffer here");
++                    qtrt_layersWithoutDepthStencil = true;
++                    releaseResources();
++                    grab();
++                    return;
++                }
+                 qWarning("Failed to build texture render target for layer");
+                 releaseResources();
+                 return;
+@@ -398,7 +420,7 @@ void QSGRhiLayer::grab()
+         return;
+ 
+     if (!m_renderer) {
+-        const bool useDepth = m_context->useDepthBufferFor2D();
++        const bool useDepth = m_context->useDepthBufferFor2D() && !qtrt_layersWithoutDepthStencil; // Qt RT
+         const QSGRendererInterface::RenderMode renderMode = useDepth ? QSGRendererInterface::RenderMode2D
+                                                                      : QSGRendererInterface::RenderMode2DNoDepthBuffer;
+         m_renderer = m_context->createRenderer(renderMode);
+diff --git a/src/quick/scenegraph/qsgrhisupport.cpp b/src/quick/scenegraph/qsgrhisupport.cpp
+index c6ebc1a..2918a51 100644
+--- a/src/quick/scenegraph/qsgrhisupport.cpp
++++ b/src/quick/scenegraph/qsgrhisupport.cpp
+@@ -12,6 +12,9 @@
+ #include <QtGui/qwindow.h>
+ #include <QtGui/qpa/qplatformintegration.h>
+ #include <QtGui/private/qguiapplication_p.h>
++#ifdef Q_OS_WIN
++#include <QtCore/private/qwin81compat_p.h> // Qt RT: arm32GlPaths()
++#endif
+ 
+ #if QT_CONFIG(vulkan)
+ #include <QtGui/private/qvulkandefaultinstance_p.h>
+@@ -99,7 +102,15 @@ void QSGRhiSupport::applySettings()
+                          rhiBackend.constData());
+             }
+ #if defined(Q_OS_WIN)
+-            m_rhiBackend = QRhi::D3D11;
++#  if QT_CONFIG(opengl)
++            // Qt RT: Windows on 32-bit ARM (or QT_RT_FORCE_ARM32_GL=1). The GPUs stop at D3D11 feature level
++            // 9_1 (Tegra) or 9_3 (Adreno), and Qt's D3D11 backend needs shader model 5. OpenGL ES through
++            // ANGLE (D3D9 or D3D11 9_3 underneath, picked by the platform plugin) is the GPU path there.
++            if (QWin81Compat::arm32GlPaths())
++                m_rhiBackend = QRhi::OpenGLES2;
++            else
++#  endif
++                m_rhiBackend = QRhi::D3D11;
+ #elif QT_CONFIG(metal)
+             m_rhiBackend = QRhi::Metal;
+ #elif QT_CONFIG(opengl)
+diff --git a/src/quickwidgets/qquickwidget.cpp b/src/quickwidgets/qquickwidget.cpp
+index 8bf1e6f..d06222a 100644
+--- a/src/quickwidgets/qquickwidget.cpp
++++ b/src/quickwidgets/qquickwidget.cpp
+@@ -1296,7 +1296,24 @@ void QQuickWidget::createFramebufferObject()
+         d->rt = d->rhi->newTextureRenderTarget(rtDesc);
+         d->rtRp = d->rt->newCompatibleRenderPassDescriptor();
+         d->rt->setRenderPassDescriptor(d->rtRp);
+-        d->rt->create();
++        if (!d->rt->create()) {
++            // Qt RT: ANGLE on Direct3D 9 can have no depth or stencil renderbuffers at all. Render without
++            // one then, and tell the renderer (no depth buffer for 2D: it draws back to front).
++            delete d->rt;
++            delete d->rtRp;
++            rtDesc.setDepthStencilBuffer(nullptr);
++            d->rt = d->rhi->newTextureRenderTarget(rtDesc);
++            d->rtRp = d->rt->newCompatibleRenderPassDescriptor();
++            d->rt->setRenderPassDescriptor(d->rtRp);
++            if (d->rt->create()) {
++                qWarning("Qt RT: QQuickWidget renders without a depth-stencil buffer here");
++                QQuickGraphicsConfiguration config = d->offscreenWindow->graphicsConfiguration();
++                config.setDepthBufferFor2D(false);
++                d->offscreenWindow->setGraphicsConfiguration(config);
++            } else {
++                qWarning("QQuickWidget: failed to create the render target");
++            }
++        }
+     }
+     if (d->outputTexture->pixelSize() != fboSize) {
+         d->outputTexture->setPixelSize(fboSize);
