@@ -1,7 +1,12 @@
 // qtrt-quick: Qt RT gl sdk smoke test. Qt Quick on ANGLE (OpenGL ES 2) or the software renderer: a spinning
 // box, a list that scrolls by itself, Basic controls, scaled text and a ShaderEffect on a layer.
-// After QTRT_SECONDS (default 10) it writes one result line (backend, GL renderer / version, frames, fps) and a
-// frame read back from the GPU (grabWindow: works with the RDP session disconnected), then quits.
+// After QTRT_SECONDS (default 10) it writes one result line and a frame read back from the GPU (grabWindow:
+// works with the RDP session disconnected), then quits. The result line:
+//   backend, gl_renderer / gl_version, first_frame_ms (process start -> first frame on screen),
+//   fps and cpu_pct over the time after a 2 s warm-up (cpu_pct: process cpu time in % of one core; at the same
+//   capped fps it shows which renderer works less), shot_colours (distinct colours on a 32x32 grid of the frame:
+//   1 = blank), js_mode / js_ms (a plain JS loop after the measurement: the QML JIT unless QV4_FORCE_INTERPRETER).
+// A watchdog ends the process if it is still running 60 s after it should have quit.
 //   qtrt-quick.exe [--log <base>]   -> <base>.events.txt, <base>.result.txt, <base>.png (default: next to the exe)
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
@@ -14,10 +19,12 @@
 #include <QtQuick/QSGRendererInterface>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 
 #include "../common/qtrt-crashlog.h"
 #include "../common/qtrt-eventspath.h"
+#include "../common/qtrt-gltest.h"
 
 static QString basePath()
 {
@@ -41,9 +48,32 @@ static QString apiName(QSGRendererInterface::GraphicsApi api)
     }
 }
 
+namespace {
+constexpr qint64 kWarmupMs = 2000;
+
+// shared by the gui thread and the render thread (threaded render loop). Held by the connections through a
+// shared_ptr, so a late frameSwapped during shutdown can't touch freed memory.
+struct Stats
+{
+    QElapsedTimer sinceStart; // started in main() before any other thread, only read afterwards
+    std::atomic<qint64> firstFrameMs{-1};
+    std::atomic<int> frames{0};
+    std::atomic<int> warmFrames{-1}; // frame count when the warm-up ended
+    std::atomic<qint64> warmMs{-1};
+    std::atomic<qint64> warmCpuMs{-1};
+    std::mutex glMutex;
+    QString glRenderer, glVersion;
+};
+} // namespace
+
 int main(int argc, char *argv[])
 {
     qtrtcrashlog::install(qtrtcrashlog::eventsPath(L"qtrt-quick-events.txt").c_str());
+    const int seconds = qEnvironmentVariableIsSet("QTRT_SECONDS") ? qEnvironmentVariableIntValue("QTRT_SECONDS") : 10;
+    qtrtgltest::startWatchdog(seconds + 60);
+    auto stats = std::make_shared<Stats>();
+    stats->sinceStart.start();
+
     QGuiApplication app(argc, argv);
 
     QQmlApplicationEngine engine;
@@ -60,31 +90,39 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    // frames are counted on the render thread (threaded render loop) or the gui thread (basic loop)
-    std::atomic<int> frames{0};
-    QElapsedTimer sinceFirst;
-    std::mutex glMutex;
-    QString glRenderer, glVersion;
-    QObject::connect(window, &QQuickWindow::sceneGraphInitialized, window, [&] {
+    QObject::connect(window, &QQuickWindow::sceneGraphInitialized, window, [stats] {
         if (QOpenGLContext *ctx = QOpenGLContext::currentContext()) {
             QOpenGLFunctions *f = ctx->functions();
-            std::lock_guard<std::mutex> lock(glMutex);
-            glRenderer = QString::fromLatin1(reinterpret_cast<const char *>(f->glGetString(GL_RENDERER)));
-            glVersion = QString::fromLatin1(reinterpret_cast<const char *>(f->glGetString(GL_VERSION)));
+            std::lock_guard<std::mutex> lock(stats->glMutex);
+            stats->glRenderer = QString::fromLatin1(reinterpret_cast<const char *>(f->glGetString(GL_RENDERER)));
+            stats->glVersion = QString::fromLatin1(reinterpret_cast<const char *>(f->glGetString(GL_VERSION)));
             // for the events file: what the gl implementation offers (angle on d3d9 / d3d11 differ a lot)
             qInfo("GL_EXTENSIONS %s", reinterpret_cast<const char *>(f->glGetString(GL_EXTENSIONS)));
         }
     }, Qt::DirectConnection);
-    QObject::connect(window, &QQuickWindow::frameSwapped, window, [&] {
-        if (frames.fetch_add(1) == 0)
-            sinceFirst.start();
+    QObject::connect(window, &QQuickWindow::frameSwapped, window, [stats] {
+        const qint64 now = stats->sinceStart.elapsed();
+        const int n = stats->frames.fetch_add(1) + 1;
+        if (n == 1)
+            stats->firstFrameMs.store(now);
+        const qint64 first = stats->firstFrameMs.load();
+        if (stats->warmFrames.load() < 0 && first >= 0 && now - first >= kWarmupMs) {
+            stats->warmCpuMs.store(qtrtgltest::processCpuMs());
+            stats->warmMs.store(now);
+            stats->warmFrames.store(n);
+        }
     }, Qt::DirectConnection);
 
-    const int seconds = qEnvironmentVariableIsSet("QTRT_SECONDS") ? qEnvironmentVariableIntValue("QTRT_SECONDS") : 10;
-    QTimer::singleShot(seconds * 1000, &app, [&] {
-        const int n = frames.load();
-        const double secs = sinceFirst.isValid() ? sinceFirst.elapsed() / 1000.0 : 0.0;
-        // the JS benchmark after the fps count (it blocks the gui thread while it runs)
+    QTimer::singleShot(seconds * 1000, &app, [&app, window, stats] {
+        const qint64 now = stats->sinceStart.elapsed();
+        const qint64 cpuNow = qtrtgltest::processCpuMs();
+        const int n = stats->frames.load();
+        const int warmFrames = stats->warmFrames.load();
+        const double warmSecs = warmFrames >= 0 ? (now - stats->warmMs.load()) / 1000.0 : 0.0;
+        const double fps = warmSecs > 0 ? (n - warmFrames) / warmSecs : 0.0;
+        const qint64 cpuMs = (warmFrames >= 0 && cpuNow >= 0) ? cpuNow - stats->warmCpuMs.load() : -1;
+        const double cpuPct = (warmSecs > 0 && cpuMs >= 0) ? cpuMs / (warmSecs * 10.0) : -1.0;
+        // the JS benchmark after the measurement (it blocks the gui thread while it runs)
         QVariant jsMs(-1);
         QMetaObject::invokeMethod(window, "bench", Q_RETURN_ARG(QVariant, jsMs));
         const QImage shot = window->grabWindow();
@@ -92,18 +130,19 @@ int main(int argc, char *argv[])
         const bool saved = !shot.isNull() && shot.save(base + QStringLiteral(".png"));
         QString renderer, version;
         {
-            std::lock_guard<std::mutex> lock(glMutex);
-            renderer = glRenderer;
-            version = glVersion;
+            std::lock_guard<std::mutex> lock(stats->glMutex);
+            renderer = stats->glRenderer;
+            version = stats->glVersion;
         }
-        const QString line = QStringLiteral("qtrt-quick backend=%1 gl_renderer=\"%2\" gl_version=\"%3\" frames=%4 "
-                                            "seconds=%5 fps=%6 shot=%7 size=%8x%9 js=%10 js_ms=%11\n")
+        const QString line = QStringLiteral("qtrt-quick backend=%1 gl_renderer=\"%2\" gl_version=\"%3\" ")
                 .arg(apiName(window->rendererInterface()->graphicsApi()), renderer, version)
-                .arg(n).arg(secs, 0, 'f', 1).arg(secs > 0 ? n / secs : 0.0, 0, 'f', 1)
+                + QStringLiteral("first_frame_ms=%1 frames=%2 fps=%3 cpu_pct=%4 ")
+                .arg(stats->firstFrameMs.load()).arg(n).arg(fps, 0, 'f', 1).arg(cpuPct, 0, 'f', 0)
+                + QStringLiteral("shot=%1 shot_colours=%2 size=%3x%4 js_mode=%5 js_ms=%6\n")
                 .arg(saved ? QStringLiteral("ok") : QStringLiteral("FAIL"))
-                .arg(shot.width()).arg(shot.height())
+                .arg(qtrtgltest::shotColours(shot)).arg(shot.width()).arg(shot.height())
                 .arg(qEnvironmentVariableIsSet("QV4_FORCE_INTERPRETER") ? QStringLiteral("interpreter")
-                                                                         : QStringLiteral("jit"))
+                                                                         : QStringLiteral("default"))
                 .arg(jsMs.toInt());
         QFile out(base + QStringLiteral(".result.txt"));
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))

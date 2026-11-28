@@ -22,7 +22,19 @@ found on the way and fixed:
   switch and an instruction cache flush. it's on in the gl sdk. the a32 -> thumb-2 patcher from v8-thumb2-rt is
   not needed.
 
-next: the device kit `C:\handoff\qtrt-gl-1.zip` on both tablets (step 3). what it answers: the angle backend the
+then a read-only review of the whole port by five sonnet reviewers (30 findings, each checked by hand in the
+source). fixed: krita code paths for adopted native contexts (sharing was always off, the app's context was
+destroyed), lost contexts leaked, a window surface failure killed the context, a failed angle init was tried
+again on every query, an explicit `QT_ANGLE_PLATFORM=d3d11` could slip into angle's default display (the tegra
+stall), null derefs (swapchain, egl helpers, renderdoc helper), `QT_WIDGETS_RHI` still asked for d3d11 on arm32,
+the layer fallback's flag and renderer mode, and the jit: `canAllocateExecutableMemory()` now really tries it on
+windows (no jit instead of a crash where dynamic code is forbidden). left as they are: stencil clipping inside a
+depth-less layer (no way around it without stencil), unwind info for jit code (no c++ exception passes through
+it), yarr jit stack probing (same as upstream on x86 windows). the kit got a watchdog (no hung run blocks the
+script), per-run cleanup, warm-up-free fps, cpu use, time to the first frame and a blank-frame check.
+
+next: the device kit `C:\handoff\qtrt-gl-2.zip` on both tablets (step 3; `qtrt-gl-1.zip` is the same tests
+before the review). what it answers: the angle backend the
 probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
 `GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
 gpu vs software renderer fps, and the qml jit vs the interpreter.

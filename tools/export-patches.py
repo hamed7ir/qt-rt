@@ -44,9 +44,11 @@ GL_SERIES = [
      'a Direct3D 11 feature level probe (9_3 or better -> D3D11, else D3D9; Venetium 0045) with no retry through '
      'ANGLE\'s default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names '
      'for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, '
-     'QRhiWidget defaults to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil renderbuffer that cannot be '
-     'attached (ANGLE on D3D9 has no packed depth-stencil); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on '
-     'x86 / x64 for tests',
+     'QRhiWidget and QT_WIDGETS_RHI default to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil '
+     'renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil); fixes in the Krita code '
+     'from a review: adopted native contexts (sharing, ownership), lost contexts destroyed not leaked, a surface '
+     'failure no longer kills the context, a failed static context is not tried again, null checks (swapchain, '
+     'EGL helpers, RenderDoc helper); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests',
      ['.']),
 ]
 
@@ -58,7 +60,9 @@ QTDECLARATIVE_SERIES = [
      'takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render '
      'without a depth-stencil buffer when one can\'t be attached (ANGLE on D3D9 can have no depth or stencil '
      'renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already '
-     'emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, and cacheFlush() gets FlushInstructionCache',
+     'emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, cacheFlush() gets FlushInstructionCache, and '
+     'canAllocateExecutableMemory() really tries it on Windows (no JIT instead of a crash where dynamic code is '
+     'forbidden)',
      ['.']),
 ]
 

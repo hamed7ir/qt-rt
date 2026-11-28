@@ -1,4 +1,4 @@
-Qt RT SDK: the gl sdk, on top of 0001-0003: ANGLE (OpenGL ES through EGL) back in the Windows platform plugin. Krita's Qt 6.11.3 fork (github.com/dimula73/qtbase, branch for-krita/6.11.3: 927cee712e 731ab8bba8 8ec599f593 f5a65b7761 7ad4a8bc17 95bb9c74f1 72a68d87fd 02216d26ba 1efb3f6434 261c23275e 14ebe92549 7f50d93a7f 1a543f2832 77d2b02daf 70086804f9) ported to 6.12.1. libEGL / libGLESv2 / opengl32 are loaded at run time (nothing in Qt calls GL or EGL directly on Windows any more); plus: EGL headers only (a static Qt puts no libEGL.lib on the link line of apps), on 32-bit ARM the ANGLE backend is picked by a Direct3D 11 feature level probe (9_3 or better -> D3D11, else D3D9; Venetium 0045) with no retry through ANGLE's default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, QRhiWidget defaults to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests
+Qt RT SDK: the gl sdk, on top of 0001-0003: ANGLE (OpenGL ES through EGL) back in the Windows platform plugin. Krita's Qt 6.11.3 fork (github.com/dimula73/qtbase, branch for-krita/6.11.3: 927cee712e 731ab8bba8 8ec599f593 f5a65b7761 7ad4a8bc17 95bb9c74f1 72a68d87fd 02216d26ba 1efb3f6434 261c23275e 14ebe92549 7f50d93a7f 1a543f2832 77d2b02daf 70086804f9) ported to 6.12.1. libEGL / libGLESv2 / opengl32 are loaded at run time (nothing in Qt calls GL or EGL directly on Windows any more); plus: EGL headers only (a static Qt puts no libEGL.lib on the link line of apps), on 32-bit ARM the ANGLE backend is picked by a Direct3D 11 feature level probe (9_3 or better -> D3D11, else D3D9; Venetium 0045) with no retry through ANGLE's default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, QRhiWidget and QT_WIDGETS_RHI default to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil); fixes in the Krita code from a review: adopted native contexts (sharing, ownership), lost contexts destroyed not leaked, a surface failure no longer kills the context, a failed static context is not tried again, null checks (swapchain, EGL helpers, RenderDoc helper); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests
 
 diff --git a/cmake/3rdparty/extra-cmake-modules/find-modules/FindEGL.cmake b/cmake/3rdparty/extra-cmake-modules/find-modules/FindEGL.cmake
 index 420d06b..250446a 100644
@@ -227,7 +227,7 @@ index 23aa80d..4ce12e7 100644
          opengl/platform/egl/qeglpbuffer.cpp opengl/platform/egl/qeglpbuffer_p.h
          opengl/platform/egl/qeglplatformcontext.cpp opengl/platform/egl/qeglplatformcontext_p.h
 diff --git a/src/gui/configure.cmake b/src/gui/configure.cmake
-index 3218c66..b17dcad 100644
+index 3218c66..5220d1b 100644
 --- a/src/gui/configure.cmake
 +++ b/src/gui/configure.cmake
 @@ -1083,7 +1083,7 @@ qt_feature("opengl-desktop"
@@ -268,7 +268,7 @@ index 3218c66..b17dcad 100644
  qt_feature("egl_x11" PRIVATE
      LABEL "EGL on X11"
      CONDITION QT_FEATURE_thread AND QT_FEATURE_egl AND TEST_egl_x11
-@@ -1771,10 +1774,20 @@ qt_configure_add_report_entry(
+@@ -1771,10 +1774,15 @@ qt_configure_add_report_entry(
      MESSAGE "No QPA platform plugin enabled! This will produce a Qt that cannot run GUI applications.  See \"Platform backends\" in the output of --help."
      CONDITION QT_FEATURE_gui AND LINUX AND NOT ANDROID AND NOT QT_FEATURE_xcb AND NOT QT_FEATURE_eglfs AND NOT QT_FEATURE_directfb AND NOT QT_FEATURE_linuxfb
  )
@@ -276,11 +276,6 @@ index 3218c66..b17dcad 100644
 +    TYPE WARNING
 +    MESSAGE "-DFEATURE_opengl_desktop is deprecated on Windows, linking happens on the runtime all the time. Please use -DFEATURE_opengl=on instead."
 +    CONDITION QT_FEATURE_opengl_desktop AND WIN32
-+)
-+qt_configure_add_report_entry(
-+    TYPE WARNING
-+    MESSAGE "-DFEATURE_opengl_dynamic is deprecated, linking happens on the runtime unconditonally. Please use -DFEATURE_opengl=on instead."
-+    CONDITION QT_FEATURE_opengl_dynamic
 +)
  qt_configure_add_report_entry(
      TYPE ERROR
@@ -361,7 +356,7 @@ index 62f9988..2a92e2a 100644
      Q_ENUM(ColorSpace)
  #endif
 diff --git a/src/gui/opengl/platform/egl/qeglconvenience.cpp b/src/gui/opengl/platform/egl/qeglconvenience.cpp
-index 4e8a899..7f1844a 100644
+index 4e8a899..47d8f95 100644
 --- a/src/gui/opengl/platform/egl/qeglconvenience.cpp
 +++ b/src/gui/opengl/platform/egl/qeglconvenience.cpp
 @@ -3,12 +3,14 @@
@@ -552,7 +547,7 @@ index 4e8a899..7f1844a 100644
  {
      QSurfaceFormat format;
      EGLint redSize     = 0;
-@@ -338,14 +394,14 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
+@@ -338,14 +394,15 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
      EGLint sampleCount = 0;
      EGLint renderableType = 0;
  
@@ -564,6 +559,7 @@ index 4e8a899..7f1844a 100644
 -    eglGetConfigAttrib(display, config, EGL_STENCIL_SIZE, &stencilSize);
 -    eglGetConfigAttrib(display, config, EGL_SAMPLES,      &sampleCount);
 -    eglGetConfigAttrib(display, config, EGL_RENDERABLE_TYPE, &renderableType);
++    func = q_resolveEglConfigFunctions(func); // Qt RT: callers outside Windows pass none (null default)
 +    func->eglGetConfigAttrib(display, config, EGL_RED_SIZE,     &redSize);
 +    func->eglGetConfigAttrib(display, config, EGL_GREEN_SIZE,   &greenSize);
 +    func->eglGetConfigAttrib(display, config, EGL_BLUE_SIZE,    &blueSize);
@@ -575,7 +571,7 @@ index 4e8a899..7f1844a 100644
  
      if (referenceFormat.renderableType() == QSurfaceFormat::OpenVG && (renderableType & EGL_OPENVG_BIT))
          format.setRenderableType(QSurfaceFormat::OpenVG);
-@@ -356,7 +412,7 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
+@@ -356,7 +413,7 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
      else if (referenceFormat.renderableType() == QSurfaceFormat::DefaultRenderableType
  #ifndef QT_NO_OPENGL
               && QOpenGLContext::openGLModuleType() == QOpenGLContext::LibGL
@@ -584,7 +580,7 @@ index 4e8a899..7f1844a 100644
  #endif
               && (renderableType & EGL_OPENGL_BIT))
          format.setRenderableType(QSurfaceFormat::OpenGL);
-@@ -372,21 +428,22 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
+@@ -372,21 +429,23 @@ QSurfaceFormat q_glFormatFromConfig(EGLDisplay display, const EGLConfig config,
      format.setStencilBufferSize(stencilSize);
      format.setSamples(sampleCount);
      format.setStereo(false);         // EGL doesn't support stereo buffers
@@ -603,6 +599,7 @@ index 4e8a899..7f1844a 100644
 -bool q_hasEglExtension(EGLDisplay display, const char* extensionName)
 +bool q_hasEglExtension(EGLDisplay display, const char* extensionName, QEglConfigFunctions *func)
  {
++    func = q_resolveEglConfigFunctions(func); // Qt RT: see q_glFormatFromConfig
      QList<QByteArray> extensions =
          QByteArray(reinterpret_cast<const char *>
 -            (eglQueryString(display, EGL_EXTENSIONS))).split(' ');
@@ -610,7 +607,7 @@ index 4e8a899..7f1844a 100644
      return extensions.contains(extensionName);
  }
  
-@@ -421,12 +478,12 @@ static struct AttrInfo attrs[] = {
+@@ -421,12 +480,13 @@ static struct AttrInfo attrs[] = {
      {EGL_MAX_SWAP_INTERVAL, "EGL_MAX_SWAP_INTERVAL"},
      {-1, nullptr}};
  
@@ -618,6 +615,7 @@ index 4e8a899..7f1844a 100644
 +void q_printEglConfig(EGLDisplay display, EGLConfig config, QEglConfigFunctions *func)
  {
      EGLint index;
++    func = q_resolveEglConfigFunctions(func); // Qt RT: see q_glFormatFromConfig
      for (index = 0; attrs[index].attr != -1; ++index) {
          EGLint value;
 -        if (eglGetConfigAttrib(display, config, attrs[index].attr, &value)) {
@@ -802,7 +800,7 @@ index 16c5f97..8b10271 100644
      // dynamic linking there still has to be a way to access the
      // standard GLES functions. QOpenGL(Extra)Functions never makes
 diff --git a/src/gui/painting/qbackingstoredefaultcompositor.cpp b/src/gui/painting/qbackingstoredefaultcompositor.cpp
-index 265dd34..6a9e35b 100644
+index 265dd34..59c8889 100644
 --- a/src/gui/painting/qbackingstoredefaultcompositor.cpp
 +++ b/src/gui/painting/qbackingstoredefaultcompositor.cpp
 @@ -470,6 +470,63 @@ void QBackingStoreDefaultCompositor::ensureResources(QRhiResourceUpdateBatch *re
@@ -814,7 +812,7 @@ index 265dd34..6a9e35b 100644
 +                                             QRhiSwapChain *swapchain, QWindow *window,
 +                                             const QColor &clearColor)
 +{
-+    if (!rhi)
++    if (!rhi || !swapchain) // Qt RT: no swapchain for the window yet (flush() checks it too)
 +        return QPlatformBackingStore::FlushFailed;
 +
 +    if (!m_rhi) {
@@ -885,6 +883,35 @@ index faea272..c799fa8 100644
  private:
      enum UpdateUniformOption {
          NeedsRedBlueSwap = 1 << 0,
+diff --git a/src/gui/painting/qbackingstorerhisupport.cpp b/src/gui/painting/qbackingstorerhisupport.cpp
+index 73cd7ef..8d023ff 100644
+--- a/src/gui/painting/qbackingstorerhisupport.cpp
++++ b/src/gui/painting/qbackingstorerhisupport.cpp
+@@ -5,6 +5,9 @@
+ #include "qbackingstorerhisupport_p.h"
+ #include <qpa/qplatformintegration.h>
+ #include <private/qguiapplication_p.h>
++#ifdef Q_OS_WIN
++#include <QtCore/private/qwin81compat_p.h> // Qt RT: arm32GlPaths()
++#endif
+ 
+ #if QT_CONFIG(opengl)
+ #include <QtGui/qoffscreensurface.h>
+@@ -273,7 +276,13 @@ bool QBackingStoreRhiSupport::checkForceRhi(QPlatformBackingStoreRhiConfig *outC
+         // if enabled, choose an api
+         if (config.isEnabled()) {
+ #if defined(Q_OS_WIN)
+-            config.setApi(QPlatformBackingStoreRhiConfig::D3D11);
++#  if QT_CONFIG(opengl)
++            // Qt RT: on 32-bit ARM Qt's D3D11 backend can't run (shader model 5, the GPUs stop at 9_x)
++            if (QWin81Compat::arm32GlPaths())
++                config.setApi(QPlatformBackingStoreRhiConfig::OpenGL);
++            else
++#  endif
++                config.setApi(QPlatformBackingStoreRhiConfig::D3D11);
+ #elif QT_CONFIG(metal)
+             config.setApi(QPlatformBackingStoreRhiConfig::Metal);
+ #elif QT_CONFIG(opengl)
 diff --git a/src/gui/painting/qplatformbackingstore.cpp b/src/gui/painting/qplatformbackingstore.cpp
 index 0857f29..6380272 100644
 --- a/src/gui/painting/qplatformbackingstore.cpp
@@ -1002,7 +1029,7 @@ index 4ebb5f7..d3c2978 100644
  
  #if QT_CONFIG(xcb)
 diff --git a/src/gui/rhi/qrhigles2.cpp b/src/gui/rhi/qrhigles2.cpp
-index cb60640..8d1f425 100644
+index cb60640..0df91fd 100644
 --- a/src/gui/rhi/qrhigles2.cpp
 +++ b/src/gui/rhi/qrhigles2.cpp
 @@ -1218,6 +1218,8 @@ bool QRhiGles2::create(QRhi::Flags flags)
@@ -1023,7 +1050,15 @@ index cb60640..8d1f425 100644
  }
  
  bool QRhiGles2::isClipDepthZeroToOne() const
-@@ -6108,6 +6110,7 @@ bool QGles2RenderBuffer::create()
+@@ -6090,6 +6092,7 @@ bool QGles2RenderBuffer::create()
+ 
+     QRHI_RES_RHI(QRhiGles2);
+     samples = rhiD->effectiveSampleCount(m_sampleCount);
++    depthOnly = false; // Qt RT: set again below when needed
+ 
+     if (m_flags.testFlag(UsedWithSwapChainOnly)) {
+         if (m_type == DepthStencil)
+@@ -6108,6 +6111,7 @@ bool QGles2RenderBuffer::create()
  
      switch (m_type) {
      case QRhiRenderBuffer::DepthStencil:
@@ -1031,7 +1066,7 @@ index cb60640..8d1f425 100644
          if (rhiD->caps.msaaRenderBuffer && samples > 1) {
              if (rhiD->caps.glesMultisampleRenderToTexture) {
                  // Must match the logic in QGles2TextureRenderTarget::create().
-@@ -6135,10 +6138,16 @@ bool QGles2RenderBuffer::create()
+@@ -6135,10 +6139,16 @@ bool QGles2RenderBuffer::create()
              const GLenum stencilStorage = rhiD->caps.gles ? GL_STENCIL_INDEX8 : GL_STENCIL_INDEX;
              rhiD->f->glRenderbufferStorage(GL_RENDERBUFFER, depthStorage,
                                             size.width(), size.height());
@@ -1052,7 +1087,15 @@ index cb60640..8d1f425 100644
          }
          break;
      case QRhiRenderBuffer::Color:
-@@ -6770,7 +6779,7 @@ bool QGles2TextureRenderTarget::create()
+@@ -6186,6 +6196,7 @@ bool QGles2RenderBuffer::createFrom(NativeRenderBuffer src)
+ 
+     QRHI_RES_RHI(QRhiGles2);
+     samples = rhiD->effectiveSampleCount(m_sampleCount);
++    depthOnly = false; // Qt RT: an adopted renderbuffer is attached as it is
+ 
+     if (m_flags.testFlag(UsedWithSwapChainOnly))
+         qWarning("RenderBuffer: UsedWithSwapChainOnly is meaningless when importing an existing native object");
+@@ -6770,7 +6781,7 @@ bool QGles2TextureRenderTarget::create()
                  if (depthRbD->stencilRenderbuffer) {
                      rhiD->f->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                                         depthRbD->stencilRenderbuffer);
@@ -1061,7 +1104,7 @@ index cb60640..8d1f425 100644
                      // packed depth-stencil
                      rhiD->f->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                                         depthRbD->renderbuffer);
-@@ -6899,6 +6908,25 @@ bool QGles2TextureRenderTarget::create()
+@@ -6899,6 +6910,25 @@ bool QGles2TextureRenderTarget::create()
      d.rp = QRHI_RES(QGles2RenderPassDescriptor, m_renderPassDesc);
  
      GLenum status = rhiD->f->glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -1119,6 +1162,25 @@ index dfa594f..5eab8b5 100644
      } caps;
      QGles2SwapChain *currentSwapChain = nullptr;
      QSet<GLint> supportedCompressedFormats;
+diff --git a/src/gui/util/qgraphicsframecapturerenderdoc.cpp b/src/gui/util/qgraphicsframecapturerenderdoc.cpp
+index 7a4272f..2a81850 100644
+--- a/src/gui/util/qgraphicsframecapturerenderdoc.cpp
++++ b/src/gui/util/qgraphicsframecapturerenderdoc.cpp
+@@ -25,7 +25,13 @@ static void *glNativeContext(QOpenGLContext *context) {
+     void *nctx = nullptr;
+     if (context != nullptr && context->isValid()) {
+ #ifdef Q_OS_WIN
+-        nctx = context->nativeInterface<QNativeInterface::QWGLContext>()->nativeContext();
++        // Qt RT: with ANGLE the context is EGL, there is no WGL interface
++        if (auto *wglItf = context->nativeInterface<QNativeInterface::QWGLContext>())
++            nctx = wglItf->nativeContext();
++#if QT_CONFIG(egl)
++        else if (auto *eglItf = context->nativeInterface<QNativeInterface::QEGLContext>())
++            nctx = eglItf->nativeContext();
++#endif
+ #endif
+ 
+ #ifdef Q_OS_LINUX
 diff --git a/src/opengl/CMakeLists.txt b/src/opengl/CMakeLists.txt
 index de034de..bb100da 100644
 --- a/src/opengl/CMakeLists.txt
@@ -1361,10 +1423,10 @@ index b6699a3..b0b33ca 100644
      static bool systemParametersInfo(unsigned action, unsigned param, void *out, unsigned dpi = 0);
 diff --git a/src/plugins/platforms/windows/qwindowseglcontext.cpp b/src/plugins/platforms/windows/qwindowseglcontext.cpp
 new file mode 100644
-index 0000000..86dfb31
+index 0000000..5a3263a
 --- /dev/null
 +++ b/src/plugins/platforms/windows/qwindowseglcontext.cpp
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,803 @@
 +// Copyright (C) 2016 The Qt Company Ltd.
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -1706,6 +1768,9 @@ index 0000000..86dfb31
 +
 +    QWindowsOpenGLTester::Renderer resultRenderer = QWindowsOpenGLTester::InvalidRenderer;
 +
++    // Qt RT: remembered before the D3D11 retry below clears its bit (an explicit QT_ANGLE_PLATFORM=d3d11 would
++    // otherwise leave no backend bit and slip past the ARM32 guard into ANGLE's default display)
++    const bool angleBackendRequested = (preferredType & QWindowsOpenGLTester::AngleBackendMask) != 0;
 +    if (!initializeAngle(preferredType, dc, &display, &major, &minor, &resultRenderer)
 +        && (preferredType & QWindowsOpenGLTester::AngleRendererD3d11)) {
 +        preferredType &= ~QWindowsOpenGLTester::AngleRendererD3d11;
@@ -1714,8 +1779,7 @@ index 0000000..86dfb31
 +
 +    // Qt RT: on 32-bit ARM the backends picked by the feature level probe all failed. ANGLE's default display
 +    // would try D3D11 and then D3D9 again, and a D3D11 device below 9_3 stalls the Tegra (Venetium 0045), so stop.
-+    if (QWin81Compat::arm32GlPaths() && display == EGL_NO_DISPLAY
-+        && (preferredType & QWindowsOpenGLTester::AngleBackendMask)) {
++    if (QWin81Compat::arm32GlPaths() && display == EGL_NO_DISPLAY && angleBackendRequested) {
 +        qWarning("%s: Could not initialize ANGLE with the chosen backend", __FUNCTION__);
 +        return nullptr;
 +    }
@@ -1956,11 +2020,14 @@ index 0000000..86dfb31
 +        return;
 +
 +    m_eglContext = context;
++    m_ownsContext = false; // Qt RT: adopted (QEGLContext::fromNative): the application owns it
 +
 +    m_shareContext = [&]() -> EGLContext {
 +        if (!shareContext)
 +            return nullptr;
-+        if (const auto realShare = dynamic_cast<QWindowsEGLContext *>(shareContext))
++        // Qt RT: the platform context of the QOpenGLContext (a dynamic_cast of the QOpenGLContext itself
++        // was always null)
++        if (const auto realShare = dynamic_cast<QWindowsEGLContext *>(shareContext->handle()))
 +            return realShare->m_eglContext;
 +        return nullptr;
 +    }();
@@ -1989,7 +2056,7 @@ index 0000000..86dfb31
 +
 +QWindowsEGLContext::~QWindowsEGLContext()
 +{
-+    if (m_eglContext != EGL_NO_CONTEXT) {
++    if (m_ownsContext && m_eglContext != EGL_NO_CONTEXT) {
 +        QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
 +        m_eglContext = EGL_NO_CONTEXT;
 +    }
@@ -2006,21 +2073,25 @@ index 0000000..86dfb31
 +    int err{};
 +    auto eglSurface{ static_cast<EGLSurface>(window->surface(m_eglConfig, &err)) };
 +    if (eglSurface == EGL_NO_SURFACE) {
-+        if (err == EGL_CONTEXT_LOST) {
++        // Qt RT: as in Qt 5.15, only a lost context or a missing device ends the context (Krita's port
++        // destroyed it for any error, e.g. a swapchain that failed once for lack of memory, and after
++        // EGL_CONTEXT_LOST it passed EGL_NO_CONTEXT to eglDestroyContext, leaking the lost one).
++        if (err == EGL_CONTEXT_LOST || err == EGL_BAD_ACCESS) {
++            if (err == EGL_CONTEXT_LOST) {
++                qCDebug(lcQpaGl) << "Got EGL context lost in createWindowSurface() for context" << this;
++            } else {
++                // With ANGLE this means no (D3D) device and can happen when disabling/changing graphics
++                // adapters. Simulate context loss as the context is useless.
++                qCDebug(lcQpaGl) << "Bad access (missing device?) in createWindowSurface() for context"
++                                 << this;
++            }
++            if (m_ownsContext)
++                QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
 +            m_eglContext = EGL_NO_CONTEXT;
-+            qCDebug(lcQpaGl) << "Got EGL context lost in createWindowSurface() for context" << this;
-+        } else if (err == EGL_BAD_ACCESS) {
-+            // With ANGLE this means no (D3D) device and can happen when disabling/changing graphics
-+            // adapters.
-+            qCDebug(lcQpaGl) << "Bad access (missing device?) in createWindowSurface() for context"
-+                             << this;
 +        } else if (err == EGL_BAD_MATCH) {
 +            qCDebug(lcQpaGl) << "Got bad match in createWindowSurface() for context" << this
 +                             << "Check color space configuration.";
 +        }
-+        // Simulate context loss as the context is useless.
-+        QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
-+        m_eglContext = EGL_NO_CONTEXT;
 +        return false;
 +    }
 +
@@ -2046,6 +2117,8 @@ index 0000000..86dfb31
 +        // EGL_CONTEXT_LOST (loss of the D3D device) is not necessarily fatal.
 +        // Qt Quick is able to recover for example.
 +        if (err == EGL_CONTEXT_LOST) {
++            if (m_ownsContext) // Qt RT: destroy the lost context, don't just forget it
++                QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
 +            m_eglContext = EGL_NO_CONTEXT;
 +            qCDebug(lcQpaGl) << "Got EGL context lost in makeCurrent() for context" << this;
 +            // Drop the surface. Will recreate on the next makeCurrent.
@@ -2078,6 +2151,9 @@ index 0000000..86dfb31
 +    auto eglSurface{ static_cast<EGLSurface>(window->surface(m_eglConfig, &err)) };
 +    if (eglSurface == EGL_NO_SURFACE) {
 +        if (err == EGL_CONTEXT_LOST) {
++            // Qt RT: destroy the lost context (it was only forgotten, i.e. leaked)
++            if (m_ownsContext)
++                QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
 +            m_eglContext = EGL_NO_CONTEXT;
 +            qCDebug(lcQpaGl) << "Got EGL context lost in createWindowSurface() for context" << this;
 +        }
@@ -2088,6 +2164,8 @@ index 0000000..86dfb31
 +    if (!ok) {
 +        err = QWindowsEGLStaticContext::libEGL.eglGetError();
 +        if (err == EGL_CONTEXT_LOST) {
++            if (m_ownsContext) // Qt RT: see above
++                QWindowsEGLStaticContext::libEGL.eglDestroyContext(m_eglDisplay, m_eglContext);
 +            m_eglContext = EGL_NO_CONTEXT;
 +            qCDebug(lcQpaGl) << "Got EGL context lost in eglSwapBuffers()";
 +        } else {
@@ -2154,10 +2232,10 @@ index 0000000..86dfb31
 +QT_END_NAMESPACE
 diff --git a/src/plugins/platforms/windows/qwindowseglcontext.h b/src/plugins/platforms/windows/qwindowseglcontext.h
 new file mode 100644
-index 0000000..7f86a34
+index 0000000..e81d8e5
 --- /dev/null
 +++ b/src/plugins/platforms/windows/qwindowseglcontext.h
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,171 @@
 +// Copyright (C) 2016 The Qt Company Ltd.
 +// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 +
@@ -2323,6 +2401,7 @@ index 0000000..7f86a34
 +    int m_swapInterval = -1;
 +
 +    bool m_markedInvalid = false;
++    bool m_ownsContext = true; // Qt RT: false for an adopted native context (QEGLContext::fromNative)
 +};
 +
 +QT_END_NAMESPACE
@@ -2364,7 +2443,7 @@ index 2c68cd3..58f9f19 100644
      QOpenGLContext::OpenGLModuleType moduleType() const override
      { return QOpenGLContext::LibGL; }
 diff --git a/src/plugins/platforms/windows/qwindowsintegration.cpp b/src/plugins/platforms/windows/qwindowsintegration.cpp
-index 8e7d7eb..83c27b3 100644
+index 8e7d7eb..ce56126 100644
 --- a/src/plugins/platforms/windows/qwindowsintegration.cpp
 +++ b/src/plugins/platforms/windows/qwindowsintegration.cpp
 @@ -56,6 +56,11 @@
@@ -2379,7 +2458,15 @@ index 8e7d7eb..83c27b3 100644
  #if !defined(QT_NO_OPENGL)
  #  include "qwindowsglcontext.h"
  #endif
-@@ -224,6 +229,11 @@ void QWindowsIntegrationPrivate::parseOptions(QWindowsIntegration *q, const QStr
+@@ -101,6 +106,7 @@ struct QWindowsIntegrationPrivate
+ #ifndef QT_NO_OPENGL
+     QMutex m_staticContextLock;
+     QScopedPointer<QWindowsStaticOpenGLContext> m_staticOpenGLContext;
++    bool m_staticOpenGLContextFailed = false; // Qt RT: tried once and failed, don't try again
+ #endif // QT_NO_OPENGL
+     QScopedPointer<QPlatformInputContext> m_inputContext;
+ #if QT_CONFIG(accessibility)
+@@ -224,6 +230,11 @@ void QWindowsIntegrationPrivate::parseOptions(QWindowsIntegration *q, const QStr
      QPlatformCursor::setCapability(QPlatformCursor::OverrideCursor);
  
      m_context.initPowerNotificationHandler();
@@ -2391,7 +2478,7 @@ index 8e7d7eb..83c27b3 100644
  }
  
  QWindowsIntegrationPrivate::~QWindowsIntegrationPrivate()
-@@ -364,10 +374,57 @@ QWindowsWindow *QWindowsIntegration::createPlatformWindowHelper(QWindow *window,
+@@ -364,10 +375,66 @@ QWindowsWindow *QWindowsIntegration::createPlatformWindowHelper(QWindow *window,
  
  #ifndef QT_NO_OPENGL
  
@@ -2419,9 +2506,18 @@ index 8e7d7eb..83c27b3 100644
 +                if (device)
 +                    device->Release();
 +                d3d11 = SUCCEEDED(hr) && got >= D3D_FEATURE_LEVEL_9_3;
-+                qCDebug(lcQpaGl, "Qt RT: D3D11 probe hr=0x%lx feature level 0x%x", ulong(hr), unsigned(got));
++                // (the level list stops at 9_3 like Venetium's: no 9_1 device is made on the Tegra, so a
++                // failing call means "below 9_3" and `got` is not a level then)
++                if (SUCCEEDED(hr))
++                    qCDebug(lcQpaGl, "Qt RT: D3D11 feature level 0x%x -> ANGLE %s", unsigned(got),
++                            d3d11 ? "D3D11" : "D3D9");
++                else
++                    qCDebug(lcQpaGl, "Qt RT: no D3D11 device at feature level 9_3 or better (0x%lx) -> ANGLE D3D9",
++                            ulong(hr));
 +            }
 +        }
++        if (!d3d11 && !::GetModuleHandleW(L"d3d11.dll"))
++            qCDebug(lcQpaGl, "Qt RT: no d3d11.dll -> ANGLE D3D9");
 +        return d3d11 ? QWindowsOpenGLTester::Renderers(QWindowsOpenGLTester::AngleRendererD3d11
 +                                                       | QWindowsOpenGLTester::AngleRendererD3d9)
 +                     : QWindowsOpenGLTester::Renderers(QWindowsOpenGLTester::AngleRendererD3d9);
@@ -2450,7 +2546,7 @@ index 8e7d7eb..83c27b3 100644
      switch (requestedRenderer) {
      case QWindowsOpenGLTester::DesktopGl:
          if (QWindowsStaticOpenGLContext *glCtx = QOpenGLStaticContext::create()) {
-@@ -379,6 +436,17 @@ QWindowsStaticOpenGLContext *QWindowsStaticOpenGLContext::doCreate()
+@@ -379,6 +446,17 @@ QWindowsStaticOpenGLContext *QWindowsStaticOpenGLContext::doCreate()
          }
          qCWarning(lcQpaGl, "System OpenGL failed. Falling back to Software OpenGL.");
          return QOpenGLStaticContext::create(true);
@@ -2468,7 +2564,7 @@ index 8e7d7eb..83c27b3 100644
      case QWindowsOpenGLTester::SoftwareRasterizer:
          if (QWindowsStaticOpenGLContext *swCtx = QOpenGLStaticContext::create(true))
              return swCtx;
-@@ -404,10 +472,14 @@ QWindowsStaticOpenGLContext *QWindowsStaticOpenGLContext::doCreate()
+@@ -404,10 +482,14 @@ QWindowsStaticOpenGLContext *QWindowsStaticOpenGLContext::doCreate()
              return glCtx;
          }
      }
@@ -2486,7 +2582,7 @@ index 8e7d7eb..83c27b3 100644
  }
  
  QWindowsStaticOpenGLContext *QWindowsStaticOpenGLContext::create()
-@@ -428,13 +500,9 @@ QPlatformOpenGLContext *QWindowsIntegration::createPlatformOpenGLContext(QOpenGL
+@@ -428,13 +510,9 @@ QPlatformOpenGLContext *QWindowsIntegration::createPlatformOpenGLContext(QOpenGL
  
  QOpenGLContext::OpenGLModuleType QWindowsIntegration::openGLModuleType()
  {
@@ -2500,7 +2596,7 @@ index 8e7d7eb..83c27b3 100644
  }
  
  HMODULE QWindowsIntegration::openGLModuleHandle() const
-@@ -450,7 +518,8 @@ QOpenGLContext *QWindowsIntegration::createOpenGLContext(HGLRC ctx, HWND window,
+@@ -450,7 +528,8 @@ QOpenGLContext *QWindowsIntegration::createOpenGLContext(HGLRC ctx, HWND window,
      if (!ctx || !window)
          return nullptr;
  
@@ -2510,7 +2606,7 @@ index 8e7d7eb..83c27b3 100644
          std::unique_ptr<QWindowsOpenGLContext> result(staticOpenGLContext->createContext(ctx, window));
          if (result->isValid()) {
              auto *context = new QOpenGLContext;
-@@ -464,6 +533,28 @@ QOpenGLContext *QWindowsIntegration::createOpenGLContext(HGLRC ctx, HWND window,
+@@ -464,6 +543,28 @@ QOpenGLContext *QWindowsIntegration::createOpenGLContext(HGLRC ctx, HWND window,
      return nullptr;
  }
  
@@ -2539,6 +2635,20 @@ index 8e7d7eb..83c27b3 100644
  QWindowsStaticOpenGLContext *QWindowsIntegration::staticOpenGLContext()
  {
      QWindowsIntegration *integration = QWindowsIntegration::instance();
+@@ -471,8 +572,12 @@ QWindowsStaticOpenGLContext *QWindowsIntegration::staticOpenGLContext()
+         return nullptr;
+     QWindowsIntegrationPrivate *d = integration->d.data();
+     QMutexLocker lock(&d->m_staticContextLock);
+-    if (d->m_staticOpenGLContext.isNull())
++    // Qt RT: a failed attempt is not repeated. With ANGLE each attempt loads libEGL / libGLESv2 again and
++    // tries to create a D3D device, on every capability query, context creation and window surface.
++    if (d->m_staticOpenGLContext.isNull() && !d->m_staticOpenGLContextFailed) {
+         d->m_staticOpenGLContext.reset(QWindowsStaticOpenGLContext::create());
++        d->m_staticOpenGLContextFailed = d->m_staticOpenGLContext.isNull();
++    }
+     return d->m_staticOpenGLContext.data();
+ }
+ #endif // !QT_NO_OPENGL
 diff --git a/src/plugins/platforms/windows/qwindowsintegration.h b/src/plugins/platforms/windows/qwindowsintegration.h
 index ad49398..9c07be3 100644
 --- a/src/plugins/platforms/windows/qwindowsintegration.h

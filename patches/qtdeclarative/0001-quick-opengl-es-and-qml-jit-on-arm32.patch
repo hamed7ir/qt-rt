@@ -1,4 +1,4 @@
-Qt RT SDK: the gl sdk: on 32-bit ARM Windows Qt Quick defaults to OpenGL ES (ANGLE) instead of Direct3D 11 (Qt's D3D11 backend needs shader model 5, the GPUs stop at feature level 9_x), and uses the software renderer when no OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render without a depth-stencil buffer when one can't be attached (ANGLE on D3D9 can have no depth or stencil renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, and cacheFlush() gets FlushInstructionCache
+Qt RT SDK: the gl sdk: on 32-bit ARM Windows Qt Quick defaults to OpenGL ES (ANGLE) instead of Direct3D 11 (Qt's D3D11 backend needs shader model 5, the GPUs stop at feature level 9_x), and uses the software renderer when no OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render without a depth-stencil buffer when one can't be attached (ANGLE on D3D9 can have no depth or stencil renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, cacheFlush() gets FlushInstructionCache, and canAllocateExecutableMemory() really tries it on Windows (no JIT instead of a crash where dynamic code is forbidden)
 
 diff --git a/src/3rdparty/masm/assembler/ARMv7Assembler.h b/src/3rdparty/masm/assembler/ARMv7Assembler.h
 index e2a862c..fefcc6a 100644
@@ -26,6 +26,30 @@ index e2a862c..fefcc6a 100644
  #else
  #error "The cacheFlush support is missing on this platform."
  #endif
+diff --git a/src/3rdparty/masm/wtf/OSAllocatorWin.cpp b/src/3rdparty/masm/wtf/OSAllocatorWin.cpp
+index bb93426..05631da 100644
+--- a/src/3rdparty/masm/wtf/OSAllocatorWin.cpp
++++ b/src/3rdparty/masm/wtf/OSAllocatorWin.cpp
+@@ -92,7 +92,18 @@ void OSAllocator::releaseDecommitted(void* address, size_t bytes)
+ 
+ bool OSAllocator::canAllocateExecutableMemory()
+ {
+-    return true;
++    // Qt RT: really try it, like the POSIX version does. The JIT writes code into read-write pages and then
++    // turns them read-execute (ENABLE_ASSEMBLER_WX_EXCLUSIVE); ExecutableAllocator ignores a failing
++    // VirtualProtect, so on a system that forbids dynamic code the first jitted function would crash. With
++    // this check the engine stays on the interpreter there instead.
++    const size_t size = pageSize();
++    void *page = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    if (!page)
++        return false;
++    DWORD oldProtect;
++    const bool ok = VirtualProtect(page, size, PAGE_EXECUTE_READ, &oldProtect) != 0;
++    VirtualFree(page, 0, MEM_RELEASE);
++    return ok;
+ }
+ 
+ } // namespace WTF
 diff --git a/src/qml/configure.cmake b/src/qml/configure.cmake
 index 1e19641..a6812de 100644
 --- a/src/qml/configure.cmake
@@ -78,70 +102,116 @@ index 61600a7..15ca606 100644
          // e.g. the software backend when it is not desired.
          if (requestedBackend == QLatin1String("rhi"))
 diff --git a/src/quick/scenegraph/qsgrhilayer.cpp b/src/quick/scenegraph/qsgrhilayer.cpp
-index b580e8b..8121de5 100644
+index b580e8b..87eb26b 100644
 --- a/src/quick/scenegraph/qsgrhilayer.cpp
 +++ b/src/quick/scenegraph/qsgrhilayer.cpp
-@@ -245,6 +245,11 @@ void QSGRhiLayer::clearMainTexture()
+@@ -7,6 +7,8 @@
+ #include <private/qqmlglobal_p.h>
+ #include <private/qsgrenderer_p.h>
+ 
++#include <atomic>
++
+ QSGRhiLayer::QSGRhiLayer(QSGRenderContext *context)
+     : QSGLayer(*(new QSGTexturePrivate(this)))
+     , m_mipmap(false)
+@@ -245,6 +247,12 @@ void QSGRhiLayer::clearMainTexture()
      }
  }
  
-+// Qt RT: set when a layer render target with a depth-stencil buffer could not be made (ANGLE on Direct3D 9 can
-+// have no depth or stencil renderbuffers at all: it wants D24S8 depth textures for them). Then layers render
-+// without one, in RenderMode2DNoDepthBuffer (back to front, correct without depth), instead of not at all.
-+static bool qtrt_layersWithoutDepthStencil = false;
++// Qt RT: ANGLE on Direct3D 9 can have no depth or stencil renderbuffers at all (it wants D24S8 depth textures for
++// them), so a layer render target with a depth-stencil buffer can't be made. Such a layer is made again without
++// one and rendered in RenderMode2DNoDepthBuffer (back to front, correct without depth) instead of not at all.
++// Set once that depth-less retry worked: later layers skip the depth-stencil buffer right away.
++static std::atomic<bool> qtrt_layersWithoutDepthStencil{false};
 +
  void QSGRhiLayer::grab()
  {
      if (!m_item || m_pixelSize.isEmpty()) {
-@@ -282,7 +287,8 @@ void QSGRhiLayer::grab()
+@@ -282,7 +290,9 @@ void QSGRhiLayer::grab()
          // not imply not having a depth/stencil attachment for the render
          // target! The env.var serves as a hard switch, on the other hand, and
          // that will likely break 3D for instance but that's fine)
 -        static bool depthBufferEnabled = qEnvironmentVariableIsEmpty("QSG_NO_DEPTH_BUFFER");
 +        static bool depthBufferEnvEnabled = qEnvironmentVariableIsEmpty("QSG_NO_DEPTH_BUFFER");
-+        const bool depthBufferEnabled = depthBufferEnvEnabled && !qtrt_layersWithoutDepthStencil; // Qt RT
++        const bool depthBufferEnabled = depthBufferEnvEnabled && !m_qtrtNoDepthStencil // Qt RT
++                                        && !qtrt_layersWithoutDepthStencil.load();
  
          if (m_recursive && m_texture) {
              if (m_prevTexture != m_texture)
-@@ -340,6 +346,14 @@ void QSGRhiLayer::grab()
+@@ -340,6 +350,19 @@ void QSGRhiLayer::grab()
              }
              m_rt->setRenderPassDescriptor(m_rtRp);
              if (!m_rt->create()) {
 +                // Qt RT: once more without the depth-stencil buffer (see qtrt_layersWithoutDepthStencil)
 +                if (depthBufferEnabled) {
-+                    qWarning("Qt RT: layers render without a depth-stencil buffer here");
-+                    qtrt_layersWithoutDepthStencil = true;
++                    m_qtrtNoDepthStencil = true;
 +                    releaseResources();
 +                    grab();
++                    if (m_rt) {
++                        if (!qtrt_layersWithoutDepthStencil.exchange(true))
++                            qWarning("Qt RT: layers render without a depth-stencil buffer here");
++                    } else {
++                        m_qtrtNoDepthStencil = false; // it failed for another reason
++                    }
 +                    return;
 +                }
                  qWarning("Failed to build texture render target for layer");
                  releaseResources();
                  return;
-@@ -384,6 +398,14 @@ void QSGRhiLayer::grab()
+@@ -384,6 +407,19 @@ void QSGRhiLayer::grab()
              }
              m_rt->setRenderPassDescriptor(m_rtRp);
              if (!m_rt->create()) {
 +                // Qt RT: once more without the depth-stencil buffer (see qtrt_layersWithoutDepthStencil)
 +                if (depthBufferEnabled) {
-+                    qWarning("Qt RT: layers render without a depth-stencil buffer here");
-+                    qtrt_layersWithoutDepthStencil = true;
++                    m_qtrtNoDepthStencil = true;
 +                    releaseResources();
 +                    grab();
++                    if (m_rt) {
++                        if (!qtrt_layersWithoutDepthStencil.exchange(true))
++                            qWarning("Qt RT: layers render without a depth-stencil buffer here");
++                    } else {
++                        m_qtrtNoDepthStencil = false; // it failed for another reason
++                    }
 +                    return;
 +                }
                  qWarning("Failed to build texture render target for layer");
                  releaseResources();
                  return;
-@@ -398,7 +420,7 @@ void QSGRhiLayer::grab()
+@@ -397,11 +433,19 @@ void QSGRhiLayer::grab()
+     if (root->type() != QSGNode::RootNodeType)
          return;
  
++    // Qt RT: the renderer's mode follows the render target: without a depth-stencil buffer (see
++    // qtrt_layersWithoutDepthStencil) RenderMode2DNoDepthBuffer. A renderer made for the other mode is
++    // replaced, e.g. when the render target was made again without one.
++    const bool useDepth = m_context->useDepthBufferFor2D() && !m_ds.isNull();
++    if (m_renderer && m_qtrtRendererDepth != useDepth) {
++        delete m_renderer;
++        m_renderer = nullptr;
++    }
      if (!m_renderer) {
 -        const bool useDepth = m_context->useDepthBufferFor2D();
-+        const bool useDepth = m_context->useDepthBufferFor2D() && !qtrt_layersWithoutDepthStencil; // Qt RT
          const QSGRendererInterface::RenderMode renderMode = useDepth ? QSGRendererInterface::RenderMode2D
                                                                       : QSGRendererInterface::RenderMode2DNoDepthBuffer;
          m_renderer = m_context->createRenderer(renderMode);
++        m_qtrtRendererDepth = useDepth;
+         connect(m_renderer, SIGNAL(sceneGraphChanged()), this, SLOT(markDirtyTexture()));
+     }
+     m_renderer->setRootNode(static_cast<QSGRootNode *>(root));
+diff --git a/src/quick/scenegraph/qsgrhilayer_p.h b/src/quick/scenegraph/qsgrhilayer_p.h
+index 2509671..25d7b01 100644
+--- a/src/quick/scenegraph/qsgrhilayer_p.h
++++ b/src/quick/scenegraph/qsgrhilayer_p.h
+@@ -82,6 +82,8 @@ private:
+     QRhiTexture *m_secondaryTexture = nullptr;
+     QRhiTextureRenderTarget *m_rt = nullptr;
+     QRhiRenderPassDescriptor *m_rtRp = nullptr;
++    bool m_qtrtNoDepthStencil = false; // Qt RT: this layer retries / renders without a depth-stencil buffer
++    bool m_qtrtRendererDepth = true; // Qt RT: the mode m_renderer was made with (RenderMode2D or no depth)
+ 
+     QSGDefaultRenderContext *m_context = nullptr;
+     QRhi *m_rhi = nullptr;
 diff --git a/src/quick/scenegraph/qsgrhisupport.cpp b/src/quick/scenegraph/qsgrhisupport.cpp
 index c6ebc1a..2918a51 100644
 --- a/src/quick/scenegraph/qsgrhisupport.cpp

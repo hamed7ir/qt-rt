@@ -10,7 +10,8 @@ Window {
     color: "#202830"
 
     // plain JS work for the QML JIT vs the interpreter (QV4_FORCE_INTERPRETER=1). main.cpp calls bench()
-    // once at the end; work() runs 20 times, so the JIT compiles it after its first few calls.
+    // once at the end; work() runs 40 times, so the JIT compiles it after its first few calls. About 0.1 s
+    // on this server with the JIT; long enough on the tablets for the difference to show.
     function work(n) {
         var a = 0
         for (var i = 0; i < n; ++i)
@@ -20,8 +21,8 @@ Window {
     function bench() {
         var t0 = Date.now()
         var s = 0
-        for (var r = 0; r < 20; ++r)
-            s += work(20000)
+        for (var r = 0; r < 40; ++r)
+            s += work(50000)
         return Date.now() - t0 + (s < 0 ? 1 : 0)
     }
 

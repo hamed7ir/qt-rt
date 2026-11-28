@@ -15,6 +15,7 @@ for %%v in (ProductName CurrentBuild) do reg query "HKLM\SOFTWARE\Microsoft\Wind
 wmic path Win32_VideoController get Name,DriverVersion,VideoModeDescription /format:list >> "%LOG%" 2>&1
 
 set QTRT_SECONDS=10
+rem (each app ends itself 60 s after QTRT_SECONDS if it hangs, and shows no error dialog on a crash)
 rem the platform plugin says which angle backend it picked (feature level probe) in the events files
 set "QT_LOGGING_RULES=qt.qpa.gl.debug=true"
 
@@ -47,6 +48,8 @@ set "%~1"
 shift
 goto runargs
 :runit
+rem no leftovers from an earlier run of the kit pass as this run's result
+del /q "results\%RUN%.*" 2>nul
 echo [%TIME%] %RUN%
 echo [%TIME%] %RUN% start >> "%LOG%"
 start "" /wait "%EXE%" --log "%KIT%results\%RUN%"

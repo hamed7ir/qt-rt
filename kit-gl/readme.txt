@@ -10,9 +10,11 @@ how to run:
 1. copy the folder to the tablet, keep it on power.
 2. double-click run-gl.cmd (not as administrator) and leave the tablet alone, about 2 minutes.
    7 windows open and close by themselves, about 15 seconds each.
-3. if a window stays open for more than a minute, close it. the script goes on with the next one.
-4. zip the results folder and send it back. gl-summary.txt has one line per run (backend, gpu, fps,
-   js time). the png files are the last frame of each run, read back from the gpu.
+3. if a window hangs, it closes itself after about a minute (you can also close it). the script goes on
+   with the next one.
+4. zip the results folder and send it back. gl-summary.txt has one line per run (backend, gpu, time to
+   the first frame, fps, cpu use, js time). the png files are the last frame of each run, read back from
+   the gpu.
 
 if you can, run it on both tablets (the surface rt on 8.1 too).
 
