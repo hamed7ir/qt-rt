@@ -87,8 +87,22 @@ sdk gets built in the counting build's folders (`scripts\gl-build.ps1 -Mode arm3
 done the same day: his profiling run on the surface 2 (every run fine, probe 33/33) gave 10.9 billion counts,
 merged into `F:\qt-rt\pgo\gl\qtrt-gl-arm32-1128-s2.profdata` (xz copy in `pgo\`). the pgo gl sdk is built and
 installed as `sdk\qt6-arm32-static-gl`; the sampled unity files have no profile mismatch and the gui one alone
-has 329 functions with counts. qtrt-quick came out 13% smaller (27.5 against 31.5 mb). next: the bench kit
-`C:\handoff\qtrt-gl-bench-1.zip` (the tour, thinlto vs pgo, gpu and software renderer, 3 rounds). what it answers: the angle backend the
+has 329 functions with counts. qtrt-quick came out 13% smaller (27.5 against 31.5 mb).
+
+bench (qtrt-gl-bench-1, the qml tour, surface 2 / 15035, 3 rounds each, every run fine):
+
+| | thinlto | pgo | change |
+|---|---|---|---|
+| software renderer fps (cpu-bound) | 41.1 | 44.8 | +9% (ahead in every round) |
+| software renderer first frame | 535 ms | 335 ms | -37% (thinlto noisy, 364-749 ms) |
+| gpu cpu use, same 58 fps | 46.3% | 44.0% | -5% |
+| gpu first frame | 786 ms | 716 ms | -9% |
+| js loop (jit) | 112-114 ms | 109-111 ms | -3% |
+
+smaller gains than pgo gave the widgets sdk (-14% on widget work): on the gpu path much of the time is in angle
+(venetium builds it without pgo) and the driver, and the jit writes its own code. the pgo gl sdk stays the
+default. still open: the surface rt (tegra 3, rt 8.1) has not run a gl kit; qt quick shapes and multieffect are
+untested on shader model 2. what it answers: the angle backend the
 probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
 `GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
 gpu vs software renderer fps, and the qml jit vs the interpreter.
