@@ -33,8 +33,30 @@ depth-less layer (no way around it without stencil), unwind info for jit code (n
 it), yarr jit stack probing (same as upstream on x86 windows). the kit got a watchdog (no hung run blocks the
 script), per-run cleanup, warm-up-free fps, cpu use, time to the first frame and a blank-frame check.
 
-next: the device kit `C:\handoff\qtrt-gl-2.zip` on both tablets (step 3; `qtrt-gl-1.zip` is the same tests
-before the review). what it answers: the angle backend the
+## first device results (qtrt-gl-2, surface 2 / tegra 4, windows 10 15035)
+
+| run | backend | fps | cpu (one core) | js loop |
+|---|---|---|---|---|
+| qt quick, gpu (angle d3d9) | opengl es 2.0, vs_2_0 / ps_2_0 | 60 (vsync) | 39-44% | 114 ms (jit) |
+| qt quick, gpu, jit off | same | 60 | 41% | 629 ms (interpreter) |
+| qt quick, software renderer | software | 51-52 | 98-99% | 115-122 ms |
+| QOpenGLWidget (angle d3d9) | opengl es 2.0 | 60 | 40% | - |
+
+- the probe picked d3d9 ("no d3d11 device at feature level 9_3 or better"), as planned.
+- the gpu keeps qt quick at a steady 60 fps with less than half the cpu; the software renderer can't reach 60
+  and uses a whole core. on the slower tegra 3 the gap should be bigger.
+- the qml jit works on arm32 windows: the js loop is 5.5x faster than the interpreter. no crash.
+- the tegra 4's d3d9 driver has depth textures, so angle offers GL_OES_packed_depth_stencil there and layers
+  keep their depth-stencil buffer (the fallback stays unused). 32-bit indices, npot and vertex array objects too.
+- the app without angle dlls fell back to the software renderer as designed.
+- one bug: antialiased round shapes (the slider handle) drew thin streaks to the middle of the window. vs_2_0
+  has no real branches, so the skipped side of an `if` in qt quick's smoothcolor / smoothtexture vertex shaders
+  ran too and its normalize(0) gave NaN. fixed (clamped, the same result elsewhere) in `patches\qtdeclarative`.
+- qt quick runs its basic render loop on angle (rendering on the gui thread); the next kit tries the threaded one.
+- every window logs "Unable to set dark window border" on 15035 (a windows 11 dwm attribute): harmless.
+
+next: `C:\handoff\qtrt-gl-3.zip` (the shader fix, more antialiased shapes in the scene, a threaded render loop
+run) on both tablets, the surface rt on 8.1 too. what it answers: the angle backend the
 probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
 `GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
 gpu vs software renderer fps, and the qml jit vs the interpreter.

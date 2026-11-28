@@ -59,7 +59,10 @@ QTDECLARATIVE_SERIES = [
      'OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 '
      'takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render '
      'without a depth-stencil buffer when one can\'t be attached (ANGLE on D3D9 can have no depth or stencil '
-     'renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already '
+     'renderbuffers), in the no-depth 2D mode, instead of not at all. The antialiasing vertex shaders '
+     '(smoothcolor.vert, smoothtexture.vert) are NaN-free for shader model 2, which has no real branches (the '
+     'Tegras: vs_2_0; antialiased round shapes drew streaks to the middle of the window). The QML JIT on 32-bit ARM '
+     'Windows: it already '
      'emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, cacheFlush() gets FlushInstructionCache, and '
      'canAllocateExecutableMemory() really tries it on Windows (no JIT instead of a crash where dynamic code is '
      'forbidden)',

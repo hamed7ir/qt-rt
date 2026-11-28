@@ -1,7 +1,8 @@
 @echo off
 rem qt rt gpu check: qt quick and a QOpenGLWidget drawn by the gpu through angle (opengl es on d3d9 or d3d11),
 rem next to the software renderer; a qt quick app without the angle dlls (must start on the software renderer);
-rem the qml jit against the interpreter. 7 runs, about 15 seconds each, each one shows a window that closes
+rem the qml jit against the interpreter; qt quick's threaded render loop (the default on angle is the basic one,
+rem rendering on the gui thread). 8 runs, about 15 seconds each, each one shows a window that closes
 rem by itself. result: the results folder (gl-summary.txt has one line per run). zip it and send it back.
 setlocal enableextensions
 set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem"
@@ -24,6 +25,7 @@ call :run glwidget-d3d9 bin\glwidget\qtrt-glwidget.exe "QT_ANGLE_PLATFORM=d3d9"
 call :run quick-auto bin\quick\qtrt-quick.exe "QSG_INFO=1"
 call :run quick-auto-interpreter bin\quick\qtrt-quick.exe "QV4_FORCE_INTERPRETER=1"
 call :run quick-d3d9 bin\quick\qtrt-quick.exe "QT_ANGLE_PLATFORM=d3d9"
+call :run quick-threaded-loop bin\quick\qtrt-quick.exe "QSG_RENDER_LOOP=threaded" "QSG_INFO=1"
 call :run quick-software bin\quick\qtrt-quick.exe "QT_QUICK_BACKEND=software"
 call :run quick-no-angle-dlls bin\quick-noangle\qtrt-quick.exe
 

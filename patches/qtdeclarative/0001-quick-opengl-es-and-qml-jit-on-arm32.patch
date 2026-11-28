@@ -1,4 +1,4 @@
-Qt RT SDK: the gl sdk: on 32-bit ARM Windows Qt Quick defaults to OpenGL ES (ANGLE) instead of Direct3D 11 (Qt's D3D11 backend needs shader model 5, the GPUs stop at feature level 9_x), and uses the software renderer when no OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render without a depth-stencil buffer when one can't be attached (ANGLE on D3D9 can have no depth or stencil renderbuffers), in the no-depth 2D mode, instead of not at all. The QML JIT on 32-bit ARM Windows: it already emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, cacheFlush() gets FlushInstructionCache, and canAllocateExecutableMemory() really tries it on Windows (no JIT instead of a crash where dynamic code is forbidden)
+Qt RT SDK: the gl sdk: on 32-bit ARM Windows Qt Quick defaults to OpenGL ES (ANGLE) instead of Direct3D 11 (Qt's D3D11 backend needs shader model 5, the GPUs stop at feature level 9_x), and uses the software renderer when no OpenGL ES context can be made (no ANGLE dlls next to the exe) instead of stopping (QT_RT_FORCE_ARM32_GL=1 takes these paths on x86 / x64 for tests). Layers (layer.enabled, ShaderEffectSource) and QQuickWidget render without a depth-stencil buffer when one can't be attached (ANGLE on D3D9 can have no depth or stencil renderbuffers), in the no-depth 2D mode, instead of not at all. The antialiasing vertex shaders (smoothcolor.vert, smoothtexture.vert) are NaN-free for shader model 2, which has no real branches (the Tegras: vs_2_0; antialiased round shapes drew streaks to the middle of the window). The QML JIT on 32-bit ARM Windows: it already emits Thumb-2 (MacroAssemblerARMv7); configure allows WIN32, cacheFlush() gets FlushInstructionCache, and canAllocateExecutableMemory() really tries it on Windows (no JIT instead of a crash where dynamic code is forbidden)
 
 diff --git a/src/3rdparty/masm/assembler/ARMv7Assembler.h b/src/3rdparty/masm/assembler/ARMv7Assembler.h
 index e2a862c..fefcc6a 100644
@@ -243,6 +243,95 @@ index c6ebc1a..2918a51 100644
  #elif QT_CONFIG(metal)
              m_rhiBackend = QRhi::Metal;
  #elif QT_CONFIG(opengl)
+diff --git a/src/quick/scenegraph/shaders_ng/smoothcolor.vert b/src/quick/scenegraph/shaders_ng/smoothcolor.vert
+index 6ec10a7..8a70082 100644
+--- a/src/quick/scenegraph/shaders_ng/smoothcolor.vert
++++ b/src/quick/scenegraph/shaders_ng/smoothcolor.vert
+@@ -32,28 +32,38 @@ void main()
+     if (vertexOffset.x != 0.) {
+         vec4 delta = m0 * vertexOffset.x;
+         vec2 dir = delta.xy * pos.w - pos.xy * delta.w;
+-        vec2 ndir = .5 * pixelSize * normalize(dir / pixelSize);
++        // Qt RT: shader model 2 (ANGLE on Direct3D 9, the Tegras run vs_2_0) has no real branches: both sides
++        // of an `if` run and are blended. When this block is the side that doesn't apply, delta and dir are 0,
++        // and normalize(0) / 0-by-0 gave NaN that leaked into gl_Position (streaks to the middle of the window
++        // from antialiased round shapes). Clamped, the skipped side yields 0; nothing changes when dir isn't 0.
++        vec2 dp = dir / pixelSize;
++        vec2 ndir = .5 * pixelSize * dp * inversesqrt(max(dot(dp, dp), 1e-30));
+         dir -= ndir * delta.w * pos.w;
+         float numerator = dot(dir, ndir * pos.w * pos.w);
+         float scale = 0.0;
+         if (numerator < 0.0)
+             scale = 1.0;
+         else
+-            scale = min(1.0, numerator / dot(dir, dir));
++            scale = min(1.0, numerator / max(dot(dir, dir), 1e-30)); // Qt RT: see above
+         gl_Position += scale * delta;
+     }
+ 
+     if (vertexOffset.y != 0.) {
+         vec4 delta = m1 * vertexOffset.y;
+         vec2 dir = delta.xy * pos.w - pos.xy * delta.w;
+-        vec2 ndir = .5 * pixelSize * normalize(dir / pixelSize);
++        // Qt RT: shader model 2 (ANGLE on Direct3D 9, the Tegras run vs_2_0) has no real branches: both sides
++        // of an `if` run and are blended. When this block is the side that doesn't apply, delta and dir are 0,
++        // and normalize(0) / 0-by-0 gave NaN that leaked into gl_Position (streaks to the middle of the window
++        // from antialiased round shapes). Clamped, the skipped side yields 0; nothing changes when dir isn't 0.
++        vec2 dp = dir / pixelSize;
++        vec2 ndir = .5 * pixelSize * dp * inversesqrt(max(dot(dp, dp), 1e-30));
+         dir -= ndir * delta.w * pos.w;
+         float numerator = dot(dir, ndir * pos.w * pos.w);
+         float scale = 0.0;
+         if (numerator < 0.0)
+             scale = 1.0;
+         else
+-            scale = min(1.0, numerator / dot(dir, dir));
++            scale = min(1.0, numerator / max(dot(dir, dir), 1e-30)); // Qt RT: see above
+         gl_Position += scale * delta;
+     }
+ 
+diff --git a/src/quick/scenegraph/shaders_ng/smoothtexture.vert b/src/quick/scenegraph/shaders_ng/smoothtexture.vert
+index 4edde54..5c9cca2 100644
+--- a/src/quick/scenegraph/shaders_ng/smoothtexture.vert
++++ b/src/quick/scenegraph/shaders_ng/smoothtexture.vert
+@@ -35,14 +35,16 @@ void main()
+     if (vertexOffset.x != 0.) {
+         vec4 delta = m0 * vertexOffset.x;
+         vec2 dir = delta.xy * pos.w - pos.xy * delta.w;
+-        vec2 ndir = .5 * pixelSize * normalize(dir / pixelSize);
++        // Qt RT: NaN-free for shader model 2 (no real branches there), see smoothcolor.vert
++        vec2 dp = dir / pixelSize;
++        vec2 ndir = .5 * pixelSize * dp * inversesqrt(max(dot(dp, dp), 1e-30));
+         dir -= ndir * delta.w * pos.w;
+         float numerator = dot(dir, ndir * pos.w * pos.w);
+         float scale = 0.0;
+         if (numerator < 0.0)
+             scale = 1.0;
+         else
+-            scale = min(1.0, numerator / dot(dir, dir));
++            scale = min(1.0, numerator / max(dot(dir, dir), 1e-30)); // Qt RT: see smoothcolor.vert
+         gl_Position += scale * delta;
+         texCoord.x += scale * texCoordOffset.x;
+     }
+@@ -50,14 +52,16 @@ void main()
+     if (vertexOffset.y != 0.) {
+         vec4 delta = m1 * vertexOffset.y;
+         vec2 dir = delta.xy * pos.w - pos.xy * delta.w;
+-        vec2 ndir = .5 * pixelSize * normalize(dir / pixelSize);
++        // Qt RT: NaN-free for shader model 2 (no real branches there), see smoothcolor.vert
++        vec2 dp = dir / pixelSize;
++        vec2 ndir = .5 * pixelSize * dp * inversesqrt(max(dot(dp, dp), 1e-30));
+         dir -= ndir * delta.w * pos.w;
+         float numerator = dot(dir, ndir * pos.w * pos.w);
+         float scale = 0.0;
+         if (numerator < 0.0)
+             scale = 1.0;
+         else
+-            scale = min(1.0, numerator / dot(dir, dir));
++            scale = min(1.0, numerator / max(dot(dir, dir), 1e-30)); // Qt RT: see smoothcolor.vert
+         gl_Position += scale * delta;
+         texCoord.y += scale * texCoordOffset.y;
+     }
 diff --git a/src/quickwidgets/qquickwidget.cpp b/src/quickwidgets/qquickwidget.cpp
 index 8bf1e6f..d06222a 100644
 --- a/src/quickwidgets/qquickwidget.cpp

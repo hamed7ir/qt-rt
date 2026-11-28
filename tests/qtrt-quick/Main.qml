@@ -36,6 +36,31 @@ Window {
         RotationAnimation on rotation { from: 0; to: 360; duration: 3000; loops: Animation.Infinite }
     }
 
+    // antialiased round shapes with borders at many angles: the smoothcolor shader the Tegra's vs_2_0 profile
+    // got wrong (streaks to the middle of the window in qtrt-gl-2)
+    Grid {
+        x: 24; y: 250; columns: 3; spacing: 16
+        Repeater {
+            model: 12
+            Rectangle {
+                required property int index
+                width: 48; height: 48
+                radius: index % 3 === 0 ? 24 : 4 + index
+                color: index % 2 ? "#26a69a" : "#ef5350"
+                border.color: "#eceff1"
+                border.width: 1 + index % 3
+                rotation: index * 17
+                antialiasing: true
+            }
+        }
+    }
+    Rectangle {
+        x: 60; y: 520; width: 90; height: 90; radius: 45
+        color: "#ffca28"; border.color: "#3e2723"; border.width: 3
+        antialiasing: true
+        RotationAnimation on rotation { from: 0; to: 360; duration: 5000; loops: Animation.Infinite }
+    }
+
     // a list that scrolls by itself
     ListView {
         id: list
