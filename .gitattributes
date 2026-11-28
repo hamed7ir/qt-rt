@@ -1,0 +1,4 @@
+# keep every file byte for byte: the .cmd files need CRLF on the tablets, the patches must apply to the
+# tarball as they are, and the profile is binary
+* -text
+*.xz binary
