@@ -1,0 +1,16 @@
+Qt RT SDK: build with Windows SDK 10.0.19041 (the last one with ARM32 libraries): Windows 11 DWM values
+
+diff --git a/src/plugins/styles/modernwindows/qwindows11style.cpp b/src/plugins/styles/modernwindows/qwindows11style.cpp
+index ad42ca9..f324264 100644
+--- a/src/plugins/styles/modernwindows/qwindows11style.cpp
++++ b/src/plugins/styles/modernwindows/qwindows11style.cpp
+@@ -2803,7 +2803,8 @@ void QWindows11Style::dwmSetWindowCornerPreference(const QWidget *widget, bool b
+     Q_D(const QWindows11Style);
+     if (!d->nativeRoundedTopLevelWindows)
+         return;
+-#ifdef Q_CC_MSVC
++    // Qt RT SDK: SDK 10.0.19041 (the last one with ARM32 libraries) has no Windows 11 values
++#if defined(Q_CC_MSVC) && defined(NTDDI_WIN10_CO)
+     static constexpr auto dmwmaWindowCornerPreference = DWMWA_WINDOW_CORNER_PREFERENCE;
+     static constexpr auto dwmcpRound = DWMWCP_ROUND;
+     static constexpr auto dwmcpRoundSmall = DWMWCP_ROUNDSMALL;

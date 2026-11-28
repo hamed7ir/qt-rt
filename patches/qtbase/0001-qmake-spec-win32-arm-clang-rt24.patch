@@ -1,0 +1,136 @@
+Qt RT SDK: qmake target spec for ARM32 Windows with llvm-rt2.4 + the PGO feature files
+
+diff --git a/mkspecs/features/qtrt_pgo_gen.prf b/mkspecs/features/qtrt_pgo_gen.prf
+new file mode 100644
+index 0000000..2760d66
+--- /dev/null
++++ b/mkspecs/features/qtrt_pgo_gen.prf
+@@ -0,0 +1,5 @@
++# Qt RT SDK: instrumented (profile-generating) build, CONFIG += qtrt_pgo_gen
++# clang asks for clang_rt.profile.lib with a thumbv7 triple; rt2.4 ships it as clang_rt.profile-arm.lib
++QMAKE_CFLAGS   += -fprofile-generate
++QMAKE_CXXFLAGS += -fprofile-generate
++QMAKE_LFLAGS   += /NODEFAULTLIB:clang_rt.profile.lib $$QTRT_LLVM/lib/clang/23/lib/windows/clang_rt.profile-arm.lib
+diff --git a/mkspecs/features/qtrt_pgo_use.prf b/mkspecs/features/qtrt_pgo_use.prf
+new file mode 100644
+index 0000000..8e9c422
+--- /dev/null
++++ b/mkspecs/features/qtrt_pgo_use.prf
+@@ -0,0 +1,6 @@
++# Qt RT SDK: profile-guided build, CONFIG += qtrt_pgo_use QTRT_PROFDATA=<merged .profdata>
++isEmpty(QTRT_PROFDATA): error("qtrt_pgo_use needs QTRT_PROFDATA=<file.profdata>")
++QTRT_PGO_USE_FLAGS = -fprofile-use=$$QTRT_PROFDATA -Wno-profile-instr-unprofiled \
++                     -Wno-profile-instr-out-of-date -Wno-backend-plugin
++QMAKE_CFLAGS   += $$QTRT_PGO_USE_FLAGS
++QMAKE_CXXFLAGS += $$QTRT_PGO_USE_FLAGS
+diff --git a/mkspecs/win32-arm-clang-rt24/qmake.conf b/mkspecs/win32-arm-clang-rt24/qmake.conf
+new file mode 100644
+index 0000000..131eb2f
+--- /dev/null
++++ b/mkspecs/win32-arm-clang-rt24/qmake.conf
+@@ -0,0 +1,95 @@
++#
++# qmake configuration for win32-arm-clang-rt24 (Qt RT SDK)
++#
++# ARM32 Windows desktop (thumbv7a-pc-windows-msvc) with llvm-rt2.4 clang-cl + lld-link,
++# MSVC 14.44 ARM libraries and Windows SDK 10.0.19041.0 (the last SDK with ARM32 libraries).
++# Targets Windows RT 8.1 (NT 6.3) and Windows 10 ARM32 15035: every PE gets subsystem version 6.02.
++#
++# ThinLTO: CONFIG += ltcg is on. A static Qt built with this spec holds LLVM bitcode, so apps must be
++# linked by rt2.4 lld-link (QMAKE_LINK below). PGO: CONFIG += qtrt_pgo_gen, or
++# CONFIG += qtrt_pgo_use QTRT_PROFDATA=<file.profdata> (see mkspecs/features/qtrt_pgo_*.prf).
++#
++# Other tool locations: qmake QTRT_LLVM=... QTRT_MSVC=... QTRT_WINSDK=... QTRT_WINSDK_VER=...
++#
++
++isEmpty(QTRT_LLVM):       QTRT_LLVM       = F:/cr/rt24-cr
++isEmpty(QTRT_MSVC):       QTRT_MSVC       = F:/qt-rt/tc/msvc
++isEmpty(QTRT_WINSDK):     QTRT_WINSDK     = F:/qt-rt/tc/winsdk
++isEmpty(QTRT_WINSDK_VER): QTRT_WINSDK_VER = 10.0.19041.0
++# ThinLTO cache shared by every app link (the Qt parts mostly come out of it)
++isEmpty(QTRT_LTO_CACHE):  QTRT_LTO_CACHE  = F:/qt-rt/ltocache
++
++# the host qmake takes x86_64 from its own build; this spec is 32-bit ARM (no WIN64)
++QMAKE_TARGET.arch       = arm
++
++include(../common/msvc-desktop.conf)
++
++QMAKE_COMPILER         += clang_cl llvm
++
++# toolchain.prf would run a plain "cl" (MSVC on PATH) to learn the MSVC version for clang-cl;
++# rt2.4's clang-cl finds it itself through -vctoolsdir, so these are the values it reports
++# (clang-cl -E mkspecs/features/data/macros.cpp; rt2.4 = clang 23.1.1, MSVC 14.44)
++QMAKE_CXX.COMPILER_MACROS = QT_COMPILER_STDCXX QMAKE_MSC_VER QMAKE_MSC_FULL_VER \
++                            QMAKE_CLANG_MAJOR_VERSION QMAKE_CLANG_MINOR_VERSION QMAKE_CLANG_PATCH_VERSION \
++                            QMAKE_CFLAGS_MSVC_COMPAT
++QMAKE_CXX.QT_COMPILER_STDCXX = 201402L
++QMAKE_CXX.QMAKE_MSC_VER = 1944
++QMAKE_CXX.QMAKE_MSC_FULL_VER = 194435228
++QMAKE_CXX.QMAKE_CLANG_MAJOR_VERSION = 23
++QMAKE_CXX.QMAKE_CLANG_MINOR_VERSION = 1
++QMAKE_CXX.QMAKE_CLANG_PATCH_VERSION = 1
++QMAKE_CXX.QMAKE_CFLAGS_MSVC_COMPAT = -fms-compatibility-version=19.44.35228
++
++# nmake runs commands through cmd.exe, which reads F:/... as a drive change: tools need backslashes
++QMAKE_CC                = $$shell_path($$QTRT_LLVM/bin/clang-cl.exe)
++QMAKE_CXX               = $$QMAKE_CC
++QMAKE_LINK              = $$shell_path($$QTRT_LLVM/bin/lld-link.exe)
++QMAKE_LIB               = $$shell_path($$QTRT_LLVM/bin/llvm-lib.exe) /NOLOGO
++QMAKE_RC                = $$shell_path($$QTRT_LLVM/bin/llvm-rc.exe) /nologo \
++                          -I $$QTRT_WINSDK/Include/$$QTRT_WINSDK_VER/um \
++                          -I $$QTRT_WINSDK/Include/$$QTRT_WINSDK_VER/shared \
++                          -I $$QTRT_WINSDK/Include/$$QTRT_WINSDK_VER/ucrt \
++                          -I $$QTRT_MSVC/include
++
++QTRT_CFLAGS             = --target=thumbv7a-pc-windows-msvc -vctoolsdir $$QTRT_MSVC \
++                          -winsdkdir $$QTRT_WINSDK -winsdkversion $$QTRT_WINSDK_VER \
++                          -gline-tables-only -Wno-microsoft-enum-value
++# rt2.4 (LLVM 23.1.1) bug: LoopIdiomRecognize turns a strlen/wcslen loop inside a catch handler into
++# a call without the "funclet" bundle, and WinEHPrepare turns the rest of the handler into a trap.
++# ThinLTO runs the pass again at link time, so QMAKE_LFLAGS below gets the switch too.
++QTRT_IDIOM_OFF          = -mllvm -disable-loop-idiom-strlen -mllvm -disable-loop-idiom-wcslen
++QTRT_CFLAGS            += $$QTRT_IDIOM_OFF
++QMAKE_CFLAGS           += $$QTRT_CFLAGS
++QMAKE_CXXFLAGS         += $$QTRT_CFLAGS
++
++QMAKE_CXXFLAGS_CXX11    = -std:c++14
++QMAKE_CXXFLAGS_CXX14    = -std:c++14
++QMAKE_CXXFLAGS_CXX1Z    = -std:c++17
++QMAKE_CXXFLAGS_CXX2A    = -std:c++20
++QMAKE_CXXFLAGS_CXX2B    = -std:c++latest
++
++QMAKE_CFLAGS_LTCG       = -flto=thin
++QMAKE_CXXFLAGS_LTCG     = $$QMAKE_CFLAGS_LTCG
++QMAKE_CFLAGS_LTCG_FATOBJECTS = -flto
++QMAKE_CXXFLAGS_LTCG_FATOBJECTS = $$QMAKE_CFLAGS_LTCG_FATOBJECTS
++# lld-link does LTO by itself, it needs no extra switch
++QMAKE_LFLAGS_LTCG       =
++CONFIG                 += ltcg
++
++QMAKE_CFLAGS_OPTIMIZE_SIZE = /clang:-Oz
++QMAKE_CFLAGS_OPTIMIZE_FULL = /clang:-O3
++
++QMAKE_LFLAGS           += /MACHINE:ARM \
++                          /LIBPATH:$$QTRT_MSVC/lib/arm \
++                          /LIBPATH:$$QTRT_WINSDK/Lib/$$QTRT_WINSDK_VER/ucrt/arm \
++                          /LIBPATH:$$QTRT_WINSDK/Lib/$$QTRT_WINSDK_VER/um/arm \
++                          /mllvm:-disable-loop-idiom-strlen /mllvm:-disable-loop-idiom-wcslen \
++                          /opt:lldltojobs=4 /lldltocache:$$QTRT_LTO_CACHE \
++                          /lldltocachepolicy:cache_size_bytes=8g:prune_after=336h
++# release links keep a PDB for crash stacks from the devices
++QMAKE_LFLAGS_RELEASE    = /OPT:REF /OPT:ICF /INCREMENTAL:NO /DEBUG
++QMAKE_LFLAGS_CONSOLE    = /SUBSYSTEM:CONSOLE,6.02
++QMAKE_LFLAGS_WINDOWS    = /SUBSYSTEM:WINDOWS,6.02
++QMAKE_LFLAGS_DLL        = /DLL /SUBSYSTEM:WINDOWS,6.02
++
++load(qt_config)
+diff --git a/mkspecs/win32-arm-clang-rt24/qplatformdefs.h b/mkspecs/win32-arm-clang-rt24/qplatformdefs.h
+new file mode 100644
+index 0000000..c7c337a
+--- /dev/null
++++ b/mkspecs/win32-arm-clang-rt24/qplatformdefs.h
+@@ -0,0 +1,4 @@
++// Copyright (C) 2016 The Qt Company Ltd.
++// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
++
++#include "../win32-msvc/qplatformdefs.h"

@@ -1,0 +1,900 @@
+Qt RT SDK: Windows 8.1 / RT 8.1 and pre-1809 Windows 10: run-time lookups with fallbacks (QWin81Compat), per-monitor V1 when V2 is missing, GDI font database without IDWriteFactory6, d3d12.dll at run time, Schannel falls back to SCHANNEL_CRED for the default ciphers + CA certificates in a memory store; Core links clang_rt.builtins-arm on 32-bit ARM
+
+diff --git a/src/corelib/CMakeLists.txt b/src/corelib/CMakeLists.txt
+index bbcd79a..97ecad7 100644
+--- a/src/corelib/CMakeLists.txt
++++ b/src/corelib/CMakeLists.txt
+@@ -673,6 +673,7 @@ qt_internal_extend_target(Core CONDITION WIN32
+         platform/windows/qbstr_p.h
+         platform/windows/qcomvariant_p.h
+         platform/windows/quniquehandle_types_windows.cpp platform/windows/quniquehandle_types_windows_p.h
++        platform/windows/qwin81compat_p.h
+     LIBRARIES
+         advapi32
+         authz
+@@ -991,9 +992,10 @@ qt_internal_extend_target(Core CONDITION WASM
+         text/qlocale_wasm.cpp
+ )
+ 
++# Qt RT SDK: 32-bit ARM (clang_rt.builtins-arm.lib) next to arm64 and x86_64
+ qt_internal_extend_target(Core CONDITION MSVC AND CLANG
+     LIBRARIES
+-        clang_rt.builtins-$<IF:$<STREQUAL:${TEST_architecture_arch},arm64>,aarch64,x86_64>
++        clang_rt.builtins-$<IF:$<STREQUAL:${TEST_architecture_arch},arm64>,aarch64,$<IF:$<STREQUAL:${TEST_architecture_arch},arm>,arm,x86_64>>
+ )
+ 
+ qt_internal_extend_target(Core CONDITION QT_FEATURE_icu
+diff --git a/src/corelib/global/qlogging.cpp b/src/corelib/global/qlogging.cpp
+index 714005f..e829e79 100644
+--- a/src/corelib/global/qlogging.cpp
++++ b/src/corelib/global/qlogging.cpp
+@@ -5,6 +5,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qlogging.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qlogging_p.h"
+ 
+ #include "qbytearray.h"
+@@ -224,7 +225,7 @@ static bool qt_append_thread_name_to(QString &message)
+ static bool qt_append_thread_name_to(QString &message)
+ {
+     PWSTR description = nullptr;
+-    HRESULT hr = GetThreadDescription(GetCurrentThread(), &description);
++    HRESULT hr = QWin81Compat::GetThreadDescription(GetCurrentThread(), &description);
+     std::unique_ptr<WCHAR, decltype(&LocalFree)> descriptionOwner(description, &LocalFree);
+     if (SUCCEEDED(hr)) {
+         QStringView threadName(description);
+diff --git a/src/corelib/platform/windows/qwin81compat_p.h b/src/corelib/platform/windows/qwin81compat_p.h
+new file mode 100644
+index 0000000..8f5b4d7
+--- /dev/null
++++ b/src/corelib/platform/windows/qwin81compat_p.h
+@@ -0,0 +1,364 @@
++// Copyright (C) 2026 The Qt RT SDK authors
++// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
++
++#ifndef QWIN81COMPAT_P_H
++#define QWIN81COMPAT_P_H
++
++//
++//  W A R N I N G
++//  -------------
++//
++// This file is not part of the Qt API.  It exists purely as an
++// implementation detail.  This header file may change from version to
++// version without notice, or even be removed.
++//
++// We mean it.
++//
++
++// Qt RT SDK: stand-ins for the Windows 10 functions Qt 6 calls directly, so that Qt runs on
++// Windows 8.1 / Windows RT 8.1 (NT 6.3) and on Windows 10 builds older than the ones Qt 6 needs.
++// Every function looks the real one up at run time and calls it when it is there. Without it,
++// it does what Windows 8.1 can: one DPI awareness for the whole process (shcore.dll), the
++// system metrics scaled from the system DPI to the requested one, no thread names.
++
++#include <QtCore/private/qglobal_p.h>
++#include <QtCore/qt_windows.h>
++
++#include <shellscalingapi.h>
++
++QT_BEGIN_NAMESPACE
++
++namespace QWin81Compat {
++
++inline HMODULE systemModule(const wchar_t *name)
++{
++    if (HMODULE m = ::GetModuleHandleW(name))
++        return m;
++    return ::LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++}
++
++template <typename Fn>
++inline Fn resolve(const wchar_t *dll, const char *name)
++{
++    HMODULE m = systemModule(dll);
++    return m ? reinterpret_cast<Fn>(reinterpret_cast<void *>(::GetProcAddress(m, name))) : nullptr;
++}
++
++// test switch: QT_RT_FORCE_WIN81_FALLBACKS=1 makes the stand-ins ignore the real Windows 10
++// functions, so the Windows 8.1 code paths can be tried on a Windows 10/11 machine
++inline bool forceFallbacks()
++{
++    static const bool force = ::GetEnvironmentVariableW(L"QT_RT_FORCE_WIN81_FALLBACKS", nullptr, 0) > 0;
++    return force;
++}
++
++// the real function (or nullptr), looked up once
++#define QWIN81COMPAT_REAL(dll, name) \
++    static const auto real = QWin81Compat::forceFallbacks() \
++            ? nullptr : QWin81Compat::resolve<decltype(&::name)>(dll, #name)
++
++inline UINT systemDpi()
++{
++    static const UINT dpi = [] {
++        HDC dc = ::GetDC(nullptr);
++        const int v = dc ? ::GetDeviceCaps(dc, LOGPIXELSY) : 0;
++        if (dc)
++            ::ReleaseDC(nullptr, dc);
++        return v > 0 ? UINT(v) : UINT(USER_DEFAULT_SCREEN_DPI);
++    }();
++    return dpi;
++}
++
++inline PROCESS_DPI_AWARENESS processDpiAwareness(HANDLE process = nullptr)
++{
++    using Fn = HRESULT(WINAPI *)(HANDLE, PROCESS_DPI_AWARENESS *);
++    static const Fn get = resolve<Fn>(L"shcore.dll", "GetProcessDpiAwareness");
++    PROCESS_DPI_AWARENESS awareness = PROCESS_DPI_UNAWARE;
++    if (get && SUCCEEDED(get(process, &awareness)))
++        return awareness;
++    if (process && process != ::GetCurrentProcess())
++        return PROCESS_DPI_UNAWARE;
++    return ::IsProcessDPIAware() ? PROCESS_SYSTEM_DPI_AWARE : PROCESS_DPI_UNAWARE;
++}
++
++inline UINT monitorDpi(HMONITOR monitor)
++{
++    using Fn = HRESULT(WINAPI *)(HMONITOR, MONITOR_DPI_TYPE, UINT *, UINT *);
++    static const Fn get = resolve<Fn>(L"shcore.dll", "GetDpiForMonitor");
++    UINT x = 0, y = 0;
++    if (get && monitor && SUCCEEDED(get(monitor, MDT_EFFECTIVE_DPI, &x, &y)) && x)
++        return x;
++    return systemDpi();
++}
++
++inline PROCESS_DPI_AWARENESS awarenessFromContext(DPI_AWARENESS_CONTEXT context)
++{
++    if (context == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
++        || context == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
++        return PROCESS_PER_MONITOR_DPI_AWARE;
++    if (context == DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)
++        return PROCESS_SYSTEM_DPI_AWARE;
++    return PROCESS_DPI_UNAWARE;
++}
++
++inline DPI_AWARENESS_CONTEXT contextFromAwareness(PROCESS_DPI_AWARENESS awareness)
++{
++    switch (awareness) {
++    case PROCESS_PER_MONITOR_DPI_AWARE:
++        return DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE;
++    case PROCESS_SYSTEM_DPI_AWARE:
++        return DPI_AWARENESS_CONTEXT_SYSTEM_AWARE;
++    default:
++        return DPI_AWARENESS_CONTEXT_UNAWARE;
++    }
++}
++
++// the DPI the process sees for a window on the given monitor
++inline UINT dpiForAwareness(HMONITOR monitor)
++{
++    switch (processDpiAwareness()) {
++    case PROCESS_PER_MONITOR_DPI_AWARE:
++        return monitorDpi(monitor);
++    case PROCESS_SYSTEM_DPI_AWARE:
++        return systemDpi();
++    default:
++        return USER_DEFAULT_SCREEN_DPI;
++    }
++}
++
++inline int scaleFromSystemDpi(int value, UINT dpi)
++{
++    const UINT sys = systemDpi();
++    return (!dpi || dpi == sys) ? value : ::MulDiv(value, int(dpi), int(sys));
++}
++
++inline UINT GetDpiForSystem()
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetDpiForSystem);
++    if (real)
++        return real();
++    return processDpiAwareness() == PROCESS_DPI_UNAWARE ? UINT(USER_DEFAULT_SCREEN_DPI) : systemDpi();
++}
++
++inline UINT GetDpiForWindow(HWND hwnd)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetDpiForWindow);
++    if (real)
++        return real(hwnd);
++    if (!::IsWindow(hwnd))
++        return 0;
++    return dpiForAwareness(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
++}
++
++inline bool isDpiScaledMetric(int index)
++{
++    switch (index) {
++    case SM_CXVSCROLL: case SM_CYHSCROLL: case SM_CYCAPTION: case SM_CXBORDER: case SM_CYBORDER:
++    case SM_CXDLGFRAME: case SM_CYDLGFRAME: case SM_CYVTHUMB: case SM_CXHTHUMB:
++    case SM_CXICON: case SM_CYICON: case SM_CXCURSOR: case SM_CYCURSOR: case SM_CYMENU:
++    case SM_CYVSCROLL: case SM_CXHSCROLL: case SM_CXMIN: case SM_CYMIN: case SM_CXSIZE: case SM_CYSIZE:
++    case SM_CXFRAME: case SM_CYFRAME: case SM_CXMINTRACK: case SM_CYMINTRACK:
++    case SM_CXDOUBLECLK: case SM_CYDOUBLECLK: case SM_CXICONSPACING: case SM_CYICONSPACING:
++    case SM_CXEDGE: case SM_CYEDGE: case SM_CXMINSPACING: case SM_CYMINSPACING:
++    case SM_CXSMICON: case SM_CYSMICON: case SM_CYSMCAPTION: case SM_CXSMSIZE: case SM_CYSMSIZE:
++    case SM_CXMENUSIZE: case SM_CYMENUSIZE: case SM_CXMINIMIZED: case SM_CYMINIMIZED:
++    case SM_CXDRAG: case SM_CYDRAG: case SM_CXMENUCHECK: case SM_CYMENUCHECK:
++    case SM_CXFOCUSBORDER: case SM_CYFOCUSBORDER: case SM_CXPADDEDBORDER:
++        return true;
++    default:
++        return false;
++    }
++}
++
++inline int GetSystemMetricsForDpi(int index, UINT dpi)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetSystemMetricsForDpi);
++    if (real)
++        return real(index, dpi);
++    const int value = ::GetSystemMetrics(index);
++    return isDpiScaledMetric(index) ? scaleFromSystemDpi(value, dpi) : value;
++}
++
++inline BOOL AdjustWindowRectExForDpi(LPRECT rect, DWORD style, BOOL menu, DWORD exStyle, UINT dpi)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", AdjustWindowRectExForDpi);
++    if (real)
++        return real(rect, style, menu, exStyle, dpi);
++    if (!rect)
++        return FALSE;
++    const RECT client = *rect;
++    if (!::AdjustWindowRectEx(rect, style, menu, exStyle))
++        return FALSE;
++    rect->left = client.left - scaleFromSystemDpi(client.left - rect->left, dpi);
++    rect->top = client.top - scaleFromSystemDpi(client.top - rect->top, dpi);
++    rect->right = client.right + scaleFromSystemDpi(rect->right - client.right, dpi);
++    rect->bottom = client.bottom + scaleFromSystemDpi(rect->bottom - client.bottom, dpi);
++    return TRUE;
++}
++
++inline void scaleLogFont(LOGFONTW &font, UINT dpi)
++{
++    font.lfHeight = scaleFromSystemDpi(font.lfHeight, dpi);
++}
++
++// Windows 10 supports SPI_GETICONTITLELOGFONT, SPI_GETICONMETRICS and SPI_GETNONCLIENTMETRICS here
++inline BOOL SystemParametersInfoForDpi(UINT action, UINT param, PVOID data, UINT winIni, UINT dpi)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", SystemParametersInfoForDpi);
++    if (real)
++        return real(action, param, data, winIni, dpi);
++    if (!::SystemParametersInfoW(action, param, data, winIni))
++        return FALSE;
++    if (!data)
++        return TRUE;
++    switch (action) {
++    case SPI_GETICONTITLELOGFONT:
++        scaleLogFont(*static_cast<LOGFONTW *>(data), dpi);
++        break;
++    case SPI_GETICONMETRICS: {
++        auto &m = *static_cast<ICONMETRICSW *>(data);
++        m.iHorzSpacing = scaleFromSystemDpi(m.iHorzSpacing, dpi);
++        m.iVertSpacing = scaleFromSystemDpi(m.iVertSpacing, dpi);
++        scaleLogFont(m.lfFont, dpi);
++        break;
++    }
++    case SPI_GETNONCLIENTMETRICS: {
++        auto &m = *static_cast<NONCLIENTMETRICSW *>(data);
++        for (int *v : { &m.iBorderWidth, &m.iScrollWidth, &m.iScrollHeight, &m.iCaptionWidth,
++                        &m.iCaptionHeight, &m.iSmCaptionWidth, &m.iSmCaptionHeight, &m.iMenuWidth,
++                        &m.iMenuHeight }) {
++            *v = scaleFromSystemDpi(*v, dpi);
++        }
++        if (m.cbSize >= sizeof(NONCLIENTMETRICSW))
++            m.iPaddedBorderWidth = scaleFromSystemDpi(m.iPaddedBorderWidth, dpi);
++        for (LOGFONTW *f : { &m.lfCaptionFont, &m.lfSmCaptionFont, &m.lfMenuFont, &m.lfStatusFont,
++                             &m.lfMessageFont }) {
++            scaleLogFont(*f, dpi);
++        }
++        break;
++    }
++    default:
++        break;
++    }
++    return TRUE;
++}
++
++inline BOOL EnableNonClientDpiScaling(HWND hwnd)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", EnableNonClientDpiScaling);
++    if (real)
++        return real(hwnd);
++    return TRUE; // Windows 8.1 has no automatic non-client scaling; nothing to switch on
++}
++
++// Windows 8.1 has no V2 per-monitor awareness and no GDI scaling
++inline BOOL IsValidDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", IsValidDpiAwarenessContext);
++    if (real)
++        return real(context);
++    return context == DPI_AWARENESS_CONTEXT_UNAWARE || context == DPI_AWARENESS_CONTEXT_SYSTEM_AWARE
++            || context == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE;
++}
++
++inline BOOL SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", SetProcessDpiAwarenessContext);
++    if (real)
++        return real(context);
++    // qualified: argument-dependent lookup would also find the SDK's ::IsValidDpiAwarenessContext
++    if (!QWin81Compat::IsValidDpiAwarenessContext(context)) {
++        ::SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    using Fn = HRESULT(WINAPI *)(PROCESS_DPI_AWARENESS);
++    static const Fn set = resolve<Fn>(L"shcore.dll", "SetProcessDpiAwareness");
++    if (!set) {
++        if (awarenessFromContext(context) == PROCESS_DPI_UNAWARE)
++            return TRUE;
++        return ::SetProcessDPIAware();
++    }
++    const HRESULT hr = set(awarenessFromContext(context));
++    if (SUCCEEDED(hr))
++        return TRUE;
++    ::SetLastError(hr == E_ACCESSDENIED ? ERROR_ACCESS_DENIED : ERROR_INVALID_PARAMETER);
++    return FALSE;
++}
++
++inline DPI_AWARENESS_CONTEXT GetThreadDpiAwarenessContext()
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetThreadDpiAwarenessContext);
++    if (real)
++        return real();
++    return contextFromAwareness(processDpiAwareness());
++}
++
++// no per-thread awareness before Windows 10: report the process one as the previous context
++inline DPI_AWARENESS_CONTEXT SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", SetThreadDpiAwarenessContext);
++    if (real)
++        return real(context);
++    return contextFromAwareness(processDpiAwareness());
++}
++
++inline DPI_AWARENESS_CONTEXT GetWindowDpiAwarenessContext(HWND hwnd)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetWindowDpiAwarenessContext);
++    if (real)
++        return real(hwnd);
++    if (!::IsWindow(hwnd))
++        return nullptr;
++    DWORD pid = 0;
++    ::GetWindowThreadProcessId(hwnd, &pid);
++    if (pid == ::GetCurrentProcessId())
++        return contextFromAwareness(processDpiAwareness());
++    HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
++    const PROCESS_DPI_AWARENESS awareness = process ? processDpiAwareness(process) : PROCESS_DPI_UNAWARE;
++    if (process)
++        ::CloseHandle(process);
++    return contextFromAwareness(awareness);
++}
++
++inline DPI_AWARENESS_CONTEXT GetDpiAwarenessContextForProcess(HANDLE process)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", GetDpiAwarenessContextForProcess);
++    if (real)
++        return real(process);
++    return contextFromAwareness(processDpiAwareness(process));
++}
++
++inline BOOL AreDpiAwarenessContextsEqual(DPI_AWARENESS_CONTEXT a, DPI_AWARENESS_CONTEXT b)
++{
++    QWIN81COMPAT_REAL(L"user32.dll", AreDpiAwarenessContextsEqual);
++    if (real)
++        return real(a, b);
++    if (!a || !b)
++        return a == b;
++    // only the predefined contexts exist here; V1 and V2 per monitor are the same thing on 8.1
++    return awarenessFromContext(a) == awarenessFromContext(b);
++}
++
++inline HRESULT SetThreadDescription(HANDLE thread, PCWSTR description)
++{
++    QWIN81COMPAT_REAL(L"kernel32.dll", SetThreadDescription);
++    if (real)
++        return real(thread, description);
++    return E_NOTIMPL;
++}
++
++inline HRESULT GetThreadDescription(HANDLE thread, PWSTR *description)
++{
++    QWIN81COMPAT_REAL(L"kernel32.dll", GetThreadDescription);
++    if (real)
++        return real(thread, description);
++    if (description)
++        *description = nullptr;
++    return E_NOTIMPL;
++}
++
++} // namespace QWin81Compat
++
++QT_END_NAMESPACE
++
++#endif // QWIN81COMPAT_P_H
+diff --git a/src/gui/rhi/qrhid3d12.cpp b/src/gui/rhi/qrhid3d12.cpp
+index 4df149a..63b12f6 100644
+--- a/src/gui/rhi/qrhid3d12.cpp
++++ b/src/gui/rhi/qrhid3d12.cpp
+@@ -16,6 +16,39 @@
+ #define QRHI_D3D12_HAS_OLD_PIX
+ #endif
+ 
++// Qt RT SDK: d3d12.dll only exists from Windows 10 on. Its functions are looked up at run time so
++// that Qt Gui loads on Windows 8.1; without them the backend just can't create a device.
++// (This file is not part of the unity build, the macros stay here.)
++#include <QtCore/private/qwin81compat_p.h>
++namespace {
++HRESULT qtrtD3D12CreateDevice(IUnknown *adapter, D3D_FEATURE_LEVEL level, REFIID riid, void **device)
++{
++    static const auto real = QT_PREPEND_NAMESPACE(QWin81Compat)::resolve<PFN_D3D12_CREATE_DEVICE>(
++            L"d3d12.dll", "D3D12CreateDevice");
++    return real ? real(adapter, level, riid, device) : DXGI_ERROR_UNSUPPORTED;
++}
++HRESULT qtrtD3D12GetDebugInterface(REFIID riid, void **debug)
++{
++    static const auto real = QT_PREPEND_NAMESPACE(QWin81Compat)::resolve<PFN_D3D12_GET_DEBUG_INTERFACE>(
++            L"d3d12.dll", "D3D12GetDebugInterface");
++    return real ? real(riid, debug) : E_NOINTERFACE;
++}
++HRESULT qtrtD3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *desc,
++                                                 ID3DBlob **blob, ID3DBlob **error)
++{
++    static const auto real = QT_PREPEND_NAMESPACE(QWin81Compat)::resolve<
++            PFN_D3D12_SERIALIZE_VERSIONED_ROOT_SIGNATURE>(L"d3d12.dll", "D3D12SerializeVersionedRootSignature");
++    if (real)
++        return real(desc, blob, error);
++    if (error)
++        *error = nullptr;
++    return E_NOTIMPL;
++}
++} // namespace
++#define D3D12CreateDevice qtrtD3D12CreateDevice
++#define D3D12GetDebugInterface qtrtD3D12GetDebugInterface
++#define D3D12SerializeVersionedRootSignature qtrtD3D12SerializeVersionedRootSignature
++
+ #ifdef __ID3D12Device2_INTERFACE_DEFINED__
+ 
+ QT_BEGIN_NAMESPACE
+diff --git a/src/gui/text/windows/qwindowsfontdatabasebase.cpp b/src/gui/text/windows/qwindowsfontdatabasebase.cpp
+index dace379..0a2ce62 100644
+--- a/src/gui/text/windows/qwindowsfontdatabasebase.cpp
++++ b/src/gui/text/windows/qwindowsfontdatabasebase.cpp
+@@ -3,6 +3,7 @@
+ // Qt-Security score:critical reason:data-parser
+ 
+ #include "qwindowsfontdatabasebase_p.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qwindowsfontdatabase_p.h"
+ 
+ #include <QtCore/QThreadStorage>
+@@ -781,7 +782,7 @@ QFont QWindowsFontDatabaseBase::systemDefaultFont()
+     // Qt 6: Obtain default GUI font (typically "Segoe UI, 9pt", see QTBUG-58610)
+     NONCLIENTMETRICS ncm = {};
+     ncm.cbSize = sizeof(ncm);
+-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0, defaultVerticalDPI());
++    QWin81Compat::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0, defaultVerticalDPI());
+     const QFont systemFont = QWindowsFontDatabase::LOGFONT_to_QFont(ncm.lfMessageFont);
+     qCDebug(lcQpaFonts) << __FUNCTION__ << systemFont;
+     return systemFont;
+diff --git a/src/plugins/platforms/windows/qwindowscontext.cpp b/src/plugins/platforms/windows/qwindowscontext.cpp
+index d14f92e..27a1dbd 100644
+--- a/src/plugins/platforms/windows/qwindowscontext.cpp
++++ b/src/plugins/platforms/windows/qwindowscontext.cpp
+@@ -4,6 +4,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwindowscontext.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qwindowsintegration.h"
+ #include "qwindowswindow.h"
+ #include "qwindowskeymapper.h"
+@@ -334,17 +335,17 @@ void QWindowsContext::setDetectAltGrModifier(bool a)
+     dpiAwarenessContextToQtDpiAwareness(DPI_AWARENESS_CONTEXT context)
+ {
+     // IsValidDpiAwarenessContext() will handle the NULL pointer case.
+-    if (!IsValidDpiAwarenessContext(context))
++    if (!QWin81Compat::IsValidDpiAwarenessContext(context))
+         return QtWindows::DpiAwareness::Invalid;
+-    if (AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED))
++    if (QWin81Compat::AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED))
+         return QtWindows::DpiAwareness::Unaware_GdiScaled;
+-    if (AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
++    if (QWin81Compat::AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+         return QtWindows::DpiAwareness::PerMonitorVersion2;
+-    if (AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE))
++    if (QWin81Compat::AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE))
+         return QtWindows::DpiAwareness::PerMonitor;
+-    if (AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE))
++    if (QWin81Compat::AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE))
+         return QtWindows::DpiAwareness::System;
+-    if (AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_UNAWARE))
++    if (QWin81Compat::AreDpiAwarenessContextsEqual(context, DPI_AWARENESS_CONTEXT_UNAWARE))
+         return QtWindows::DpiAwareness::Unaware;
+     return QtWindows::DpiAwareness::Invalid;
+ }
+@@ -353,7 +354,7 @@ QtWindows::DpiAwareness QWindowsContext::windowDpiAwareness(HWND hwnd)
+ {
+     if (!hwnd)
+         return QtWindows::DpiAwareness::Invalid;
+-    const auto context = GetWindowDpiAwarenessContext(hwnd);
++    const auto context = QWin81Compat::GetWindowDpiAwarenessContext(hwnd);
+     return dpiAwarenessContextToQtDpiAwareness(context);
+ }
+ 
+@@ -366,7 +367,7 @@ QtWindows::DpiAwareness QWindowsContext::processDpiAwareness()
+     // return the default DPI_AWARENESS_CONTEXT for the process if
+     // SetThreadDpiAwarenessContext() was never called. So we can use
+     // it as an equivalent.
+-    const auto context = GetThreadDpiAwarenessContext();
++    const auto context = QWin81Compat::GetThreadDpiAwarenessContext();
+     return dpiAwarenessContextToQtDpiAwareness(context);
+ }
+ 
+@@ -429,12 +430,18 @@ bool QWindowsContext::setProcessDpiAwareness(QtWindows::DpiAwareness dpiAwarenes
+     });
+     if (processDpiAwareness() == dpiAwareness)
+         return true;
+-    const auto context = qtDpiAwarenessToDpiAwarenessContext(dpiAwareness);
+-    if (!IsValidDpiAwarenessContext(context)) {
++    auto context = qtDpiAwarenessToDpiAwarenessContext(dpiAwareness);
++    // Qt RT SDK: Windows 8.1 and Windows 10 before 1703 have no V2 per-monitor awareness;
++    // V1 per-monitor (8.1: SetProcessDpiAwareness) is the closest, without it Qt stays DPI unaware
++    if (dpiAwareness == QtWindows::DpiAwareness::PerMonitorVersion2
++        && !QWin81Compat::IsValidDpiAwarenessContext(context)) {
++        context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE;
++    }
++    if (!QWin81Compat::IsValidDpiAwarenessContext(context)) {
+         qCWarning(lcQpaWindow) << dpiAwareness << "is not supported by current system.";
+         return false;
+     }
+-    if (!SetProcessDpiAwarenessContext(context)) {
++    if (!QWin81Compat::SetProcessDpiAwarenessContext(context)) {
+         qCWarning(lcQpaWindow).noquote().nospace()
+             << "SetProcessDpiAwarenessContext() failed: "
+             << QSystemError::windowsString()
+@@ -716,7 +723,7 @@ bool QWindowsContext::systemParametersInfo(unsigned action, unsigned param, void
+                                            unsigned dpi)
+ {
+     const BOOL result = dpi != 0
+-        ? SystemParametersInfoForDpi(action, param, out, 0, dpi)
++        ? QWin81Compat::SystemParametersInfoForDpi(action, param, out, 0, dpi)
+         : SystemParametersInfo(action, param, out, 0);
+     return result == TRUE;
+ }
+@@ -804,7 +811,7 @@ static bool enableNonClientDpiScaling(HWND hwnd)
+ {
+     bool result = false;
+     if (QWindowsContext::windowDpiAwareness(hwnd) == QtWindows::DpiAwareness::PerMonitor) {
+-        result = EnableNonClientDpiScaling(hwnd) != FALSE;
++        result = QWin81Compat::EnableNonClientDpiScaling(hwnd) != FALSE;
+         if (!result) {
+             const DWORD errorCode = GetLastError();
+             qErrnoWarning(int(errorCode), "EnableNonClientDpiScaling() failed for HWND %p (%lu)",
+diff --git a/src/plugins/platforms/windows/qwindowsintegration.cpp b/src/plugins/platforms/windows/qwindowsintegration.cpp
+index 5460d1c..8e7d7eb 100644
+--- a/src/plugins/platforms/windows/qwindowsintegration.cpp
++++ b/src/plugins/platforms/windows/qwindowsintegration.cpp
+@@ -4,6 +4,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwindowsintegration.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qwindowswindow.h"
+ #include "qwindowscontext.h"
+ #include "qwin10helpers.h"
+@@ -476,6 +477,26 @@ QWindowsStaticOpenGLContext *QWindowsIntegration::staticOpenGLContext()
+ }
+ #endif // !QT_NO_OPENGL
+ 
++#if QT_CONFIG(directwrite3)
++// Qt RT SDK: the DirectWrite font database needs IDWriteFactory6 (Windows 10 1803) and has no
++// fonts at all without it, so Windows 8.1 and older Windows 10 builds get the GDI font database
++static bool directWriteFontDatabaseUsable()
++{
++    static const bool usable = [] {
++        if (QWin81Compat::forceFallbacks())
++            return false;
++        IUnknown *factory = nullptr;
++        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory6), &factory))
++            || !factory) {
++            return false;
++        }
++        factory->Release();
++        return true;
++    }();
++    return usable;
++}
++#endif
++
+ QPlatformFontDatabase *QWindowsIntegration::fontDatabase() const
+ {
+     if (!d->m_fontDatabase) {
+@@ -485,7 +506,8 @@ QPlatformFontDatabase *QWindowsIntegration::fontDatabase() const
+         else
+ #endif // QT_NO_FREETYPE
+ #if QT_CONFIG(directwrite3)
+-        if (!(d->m_options & (QWindowsIntegration::FontDatabaseGDI | QWindowsIntegration::DontUseDirectWriteFonts)))
++        if (!(d->m_options & (QWindowsIntegration::FontDatabaseGDI | QWindowsIntegration::DontUseDirectWriteFonts))
++            && directWriteFontDatabaseUsable())
+             d->m_fontDatabase = new QWindowsDirectWriteFontDatabase;
+         else
+ #endif
+diff --git a/src/plugins/platforms/windows/qwindowskeymapper.cpp b/src/plugins/platforms/windows/qwindowskeymapper.cpp
+index ce90169..dc36fbe 100644
+--- a/src/plugins/platforms/windows/qwindowskeymapper.cpp
++++ b/src/plugins/platforms/windows/qwindowskeymapper.cpp
+@@ -3,6 +3,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwindowskeymapper.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qwindowscontext.h"
+ #include "qwindowsintegration.h"
+ #include "qwindowswindow.h"
+@@ -742,14 +743,14 @@ static inline QString messageKeyText(const MSG &msg)
+ 
+ [[nodiscard]] static inline int getTitleBarHeight(const HWND hwnd)
+ {
+-    const UINT dpi = GetDpiForWindow(hwnd);
+-    const int captionHeight = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
++    const UINT dpi = QWin81Compat::GetDpiForWindow(hwnd);
++    const int captionHeight = QWin81Compat::GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+     if (IsZoomed(hwnd))
+         return captionHeight;
+     // The frame height should also be taken into account if the window
+     // is not maximized.
+-    const int frameHeight = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+-                            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
++    const int frameHeight = QWin81Compat::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
++                            + QWin81Compat::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+     return captionHeight + frameHeight;
+ }
+ 
+diff --git a/src/plugins/platforms/windows/qwindowstheme.cpp b/src/plugins/platforms/windows/qwindowstheme.cpp
+index 64175c3..29dee1d 100644
+--- a/src/plugins/platforms/windows/qwindowstheme.cpp
++++ b/src/plugins/platforms/windows/qwindowstheme.cpp
+@@ -3,6 +3,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include <QtCore/qt_windows.h>
++#include <QtCore/private/qwin81compat_p.h>
+ 
+ #include "qwindowstheme.h"
+ #include "qwindowsmenu.h"
+@@ -839,7 +840,7 @@ void QWindowsTheme::refreshFonts()
+     fixedFont.setStyleHint(QFont::TypeWriter);
+ 
+     LOGFONT lfIconTitleFont;
+-    SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(lfIconTitleFont), &lfIconTitleFont, 0, dpi);
++    QWin81Compat::SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(lfIconTitleFont), &lfIconTitleFont, 0, dpi);
+     const QFont iconTitleFont = QWindowsFontDatabase::LOGFONT_to_QFont(lfIconTitleFont, dpi);
+ 
+     m_fonts[SystemFont] = new QFont(QWindowsFontDatabase::systemDefaultFont());
+diff --git a/src/plugins/platforms/windows/qwindowswindow.cpp b/src/plugins/platforms/windows/qwindowswindow.cpp
+index ac396ee..7b2ad27 100644
+--- a/src/plugins/platforms/windows/qwindowswindow.cpp
++++ b/src/plugins/platforms/windows/qwindowswindow.cpp
+@@ -3,6 +3,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include <QtCore/qt_windows.h>
++#include <QtCore/private/qwin81compat_p.h>
+ #include <QtGui/qstylehints.h>
+ 
+ #include "qwindowswindow.h"
+@@ -529,8 +530,8 @@ static void setWindowOpacity(HWND hwnd, Qt::WindowFlags flags, bool hasAlpha, bo
+     // The width of the padded border will always be 0 if DWM composition is
+     // disabled, but since it will always be enabled and can't be programtically
+     // disabled from Windows 8, we are safe to go.
+-    return GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+-           + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
++    return QWin81Compat::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
++           + QWin81Compat::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+ }
+ 
+ /*!
+@@ -554,7 +555,7 @@ static QMargins invisibleMargins(QPoint screenPoint)
+ 
+ [[nodiscard]] static inline QMargins invisibleMargins(const HWND hwnd)
+ {
+-    const UINT dpi = GetDpiForWindow(hwnd);
++    const UINT dpi = QWin81Compat::GetDpiForWindow(hwnd);
+     const int gap = getResizeBorderThickness(dpi);
+     return QMargins(gap, 0, gap, gap);
+ }
+@@ -881,7 +882,7 @@ static inline int getTitleBarHeight_sys(const UINT dpi)
+ {
+     // According to MS design manual, it should be 32px when DPI is 96.
+     return getResizeBorderThickness(dpi) +
+-           ::GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
++           QWin81Compat::GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+ }
+ 
+ QWindowsWindowData
+@@ -951,7 +952,7 @@ QWindowsWindowData
+                                  context->frameWidth, context->frameHeight,
+                                  parentHandle, nullptr, appinst, nullptr);
+ 
+-    const UINT dpi = ::GetDpiForWindow(result.hwnd);
++    const UINT dpi = QWin81Compat::GetDpiForWindow(result.hwnd);
+     const int titleBarHeight = getTitleBarHeight_sys(dpi);
+     result.hwndTitlebar = CreateWindowEx(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                                          classTitleBarNameUtf16, classTitleBarNameUtf16,
+@@ -1119,7 +1120,7 @@ QMargins QWindowsGeometryHint::frame(const QWindow *w, DWORD style, DWORD exStyl
+         return {};
+     RECT rect = {0,0,0,0};
+     style &= ~DWORD(WS_OVERLAPPED); // Not permitted, see docs.
+-    if (AdjustWindowRectExForDpi(&rect, style, FALSE, exStyle, unsigned(qRound(dpi))) == FALSE) {
++    if (QWin81Compat::AdjustWindowRectExForDpi(&rect, style, FALSE, exStyle, unsigned(qRound(dpi))) == FALSE) {
+         qErrnoWarning("%s: AdjustWindowRectExForDpi failed", __FUNCTION__);
+     }
+     const QMargins result(qAbs(rect.left), qAbs(rect.top),
+@@ -1680,7 +1681,7 @@ void QWindowsWindow::initialize()
+         && creationContext->requestedGeometryIn != obtainedGeometry) {
+         QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(w, obtainedGeometry);
+     }
+-    QWindowsWindow::setSavedDpi(GetDpiForWindow(handle()));
++    QWindowsWindow::setSavedDpi(QWin81Compat::GetDpiForWindow(handle()));
+ }
+ 
+ QSurfaceFormat QWindowsWindow::format() const
+@@ -2204,7 +2205,7 @@ void QWindowsWindow::handleDpiChanged(HWND hwnd, WPARAM wParam, LPARAM lParam)
+ 
+ void QWindowsWindow::handleDpiChangedAfterParent(HWND hwnd)
+ {
+-    const UINT dpi = GetDpiForWindow(hwnd);
++    const UINT dpi = QWin81Compat::GetDpiForWindow(hwnd);
+     const qreal scale = dpiRelativeScale(dpi);
+     setSavedDpi(dpi);
+ 
+@@ -3855,7 +3856,7 @@ static UINT primaryScreenDpi()
+         if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+             return dpiX;
+     }
+-    return GetDpiForSystem();
++    return QWin81Compat::GetDpiForSystem();
+ }
+ 
+ static HICON createHIcon(const QIcon &icon, UINT dpi, int xSizeMetric, int ySizeMetric)
+@@ -3868,8 +3869,8 @@ static HICON createHIcon(const QIcon &icon, UINT dpi, int xSizeMetric, int ySize
+         // corresponding device pixel ratio rather than 1, so that QIcon can
+         // pick a representation authored for fractional scale factors.
+         const qreal dpr = qreal(dpi) / QWindowsScreen::baseDpi;
+-        const QSize physicalSize(GetSystemMetricsForDpi(xSizeMetric, dpi),
+-                                 GetSystemMetricsForDpi(ySizeMetric, dpi));
++        const QSize physicalSize(QWin81Compat::GetSystemMetricsForDpi(xSizeMetric, dpi),
++                                 QWin81Compat::GetSystemMetricsForDpi(ySizeMetric, dpi));
+         const QPixmap pm = icon.pixmap(icon.actualSize(physicalSize / dpr), dpr);
+         if (!pm.isNull())
+             return qt_pixmapToWinHICON(pm);
+@@ -3886,7 +3887,7 @@ void QWindowsWindow::setWindowIcon(const QIcon &icon)
+         // monitor the window is shown on. Note: Do not use savedDpi() here, it is
+         // initialized in initialize(), whereas setWindowIcon() is already called
+         // from the constructor.
+-        const UINT windowDpi = GetDpiForWindow(m_data.hwnd);
++        const UINT windowDpi = QWin81Compat::GetDpiForWindow(m_data.hwnd);
+         const UINT titleBarDpi = windowDpi ? windowDpi : UINT(QWindowsScreen::baseDpi);
+         m_iconSmall = createHIcon(icon, titleBarDpi, SM_CXSMICON, SM_CYSMICON);
+ 
+diff --git a/src/plugins/tls/schannel/qtls_schannel.cpp b/src/plugins/tls/schannel/qtls_schannel.cpp
+index c5fc302..39fe183 100644
+--- a/src/plugins/tls/schannel/qtls_schannel.cpp
++++ b/src/plugins/tls/schannel/qtls_schannel.cpp
+@@ -8,6 +8,7 @@
+ #include "qtlskey_schannel_p.h"
+ #include "qx509_schannel_p.h"
+ #include "qtls_schannel_p.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "../shared/qasn1element_p.h"
+ 
+ #include <QtNetwork/private/qsslcertificate_p.h>
+@@ -1161,8 +1162,20 @@ bool TlsCryptographSchannel::acquireCredentialsHandle()
+     );
+ 
+ #ifdef QT_WIN_SERVER_2016_COMPAT
+-    if (status == SEC_E_UNKNOWN_CREDENTIALS) {
+-        if (!ciphers.isEmpty()) {
++    // Qt RT SDK test switch: QT_RT_FORCE_WIN81_FALLBACKS=1 takes the Windows 8.1 route below
++    // on a newer Windows too
++    if (status == SEC_E_OK && QWin81Compat::forceFallbacks()) {
++        FreeCredentialsHandle(&credentialHandle);
++        SecInvalidateHandle(&credentialHandle);
++        status = SEC_E_UNKNOWN_CREDENTIALS;
++    }
++    // Qt RT SDK: Windows 8.1 and Windows 10 before 1809 have no SCH_CREDENTIALS. Only a real
++    // cipher restriction needs it: cryptoSettings is empty for the default cipher list, while
++    // ciphers() always lists every supported cipher, so testing it skipped this fallback for good.
++    // SCHANNEL_CRED can't do TLS 1.3; with nothing else asked for, keep the error.
++    const DWORD protocolsV4 = protocols & ~DWORD(SP_PROT_TLS1_3);
++    if (status == SEC_E_UNKNOWN_CREDENTIALS && protocolsV4 != 0) {
++        if (!cryptoSettings.isEmpty()) {
+             qCWarning(lcTlsBackendSchannel,
+                       "Cipher suite restrictions are not supported by the "
+                       "Windows Server 2016 compatibility fallback");
+@@ -1178,7 +1191,7 @@ bool TlsCryptographSchannel::acquireCredentialsHandle()
+                                         nullptr,
+                                         0,
+                                         nullptr,
+-                                        protocols,
++                                        protocolsV4,
+                                         0,
+                                         0,
+                                         0,
+@@ -2428,8 +2441,24 @@ void TlsCryptographSchannel::initializeCertificateStores()
+     }
+ 
+     if (!configuration.caCertificates().isEmpty() && !caCertificateStore) {
+-        caCertificateStore = createStoreFromCertificateChain(configuration.caCertificates(),
+-                                                             {}); // No private key for the CA certs
++        // Qt RT SDK: CA certificates have no private key, so they go into a memory store directly.
++        // The PKCS#12 route ran for every connection over all ~200 system roots (slow on the
++        // Tegras), and Windows refuses a PFX with more than 200 entries ("AuthSafes count"),
++        // which left no store at all.
++        QHCertStorePointer store(CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0,
++                                               CERT_STORE_CREATE_NEW_FLAG, nullptr));
++        if (store) {
++            for (const QSslCertificate &cert : configuration.caCertificates()) {
++                const QByteArray der = cert.toDer();
++                if (!CertAddEncodedCertificateToStore(
++                            store.get(), X509_ASN_ENCODING,
++                            reinterpret_cast<const BYTE *>(der.constData()), DWORD(der.size()),
++                            CERT_STORE_ADD_ALWAYS, nullptr)) {
++                    qCDebug(lcTlsBackendSchannel, "Failed to add a CA certificate to the store");
++                }
++            }
++            caCertificateStore = std::move(store);
++        }
+     }
+ }
+ 
+diff --git a/src/widgets/styles/qwindowsstyle.cpp b/src/widgets/styles/qwindowsstyle.cpp
+index 6c92114..fff91c3 100644
+--- a/src/widgets/styles/qwindowsstyle.cpp
++++ b/src/widgets/styles/qwindowsstyle.cpp
+@@ -3,6 +3,7 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwindowsstyle_p.h"
++#include <QtCore/private/qwin81compat_p.h>
+ #include "qwindowsstyle_p_p.h"
+ 
+ #if QT_CONFIG(style_windows) || defined(QT_PLUGIN)
+@@ -267,27 +268,27 @@ int QWindowsStylePrivate::pixelMetricFromSystemDp(QStyle::PixelMetric pm, const
+ 
+     switch (pm) {
+     case QStyle::PM_DockWidgetFrameWidth:
+-        return GetSystemMetricsForDpi(SM_CXFRAME, dpi);
++        return QWin81Compat::GetSystemMetricsForDpi(SM_CXFRAME, dpi);
+ 
+     case QStyle::PM_TitleBarHeight: {
+         const int resizeBorderThickness =
+-            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
++            QWin81Compat::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + QWin81Compat::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+         if (widget && (widget->windowType() == Qt::Tool))
+-            return GetSystemMetricsForDpi(SM_CYSMCAPTION, dpi) + resizeBorderThickness;
+-        return GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + resizeBorderThickness;
++            return QWin81Compat::GetSystemMetricsForDpi(SM_CYSMCAPTION, dpi) + resizeBorderThickness;
++        return QWin81Compat::GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + resizeBorderThickness;
+     }
+ 
+     case QStyle::PM_ScrollBarExtent:
+         {
+             NONCLIENTMETRICS ncm;
+             ncm.cbSize = sizeof(NONCLIENTMETRICS);
+-            if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(NONCLIENTMETRICS), &ncm, 0, dpi))
++            if (QWin81Compat::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(NONCLIENTMETRICS), &ncm, 0, dpi))
+                 return qMax(ncm.iScrollHeight, ncm.iScrollWidth);
+         }
+         break;
+ 
+     case  QStyle::PM_MdiSubWindowFrameWidth:
+-        return GetSystemMetricsForDpi(SM_CYFRAME, dpi);
++        return QWin81Compat::GetSystemMetricsForDpi(SM_CYFRAME, dpi);
+ 
+     default:
+         break;
