@@ -18,7 +18,9 @@ on the build server:
 | `F:\qt-rt\sdk\qt6-arm32-static` | static arm32 qtbase, /MT, thinlto + pgo (counts from the surface 2), use this one |
 | `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing) |
 | `F:\qt-rt\sdk\qt6-arm32-static-instr` | the counting build for profiling runs (apps linked with it write .profraw) |
-| `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), thinlto, no pgo yet |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), thinlto + pgo (counts from the gl profiling run on the surface 2) |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl-lto` | the gl sdk without pgo (for comparing) |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl-instr` | the counting gl build for profiling runs |
 | `F:\qt-rt\sdk\qt6-x86-static-gl-test` | the gl sdk as x86, to run the gl tests on this server with venetium's x86 angle (test only) |
 
 static qt, static crt (/MT): rt 8.1 has no ucrt unless it was updated, so nothing needs

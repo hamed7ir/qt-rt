@@ -82,7 +82,13 @@ apps are built; the profiling kit `C:\handoff\qtrt-gl-profile-1.zip` runs a qml 
 controls, lists, text, animations, effects) on the gpu, with the interpreter and on the software renderer, the
 demo scene on both render loops, the QOpenGLWidget, the widgets tour and the probe. with the counts, the final gl
 sdk gets built in the counting build's folders (`scripts\gl-build.ps1 -Mode arm32-pgo`); the thinlto one stays as
-`sdk\qt6-arm32-static-gl-lto` for comparing. what it answers: the angle backend the
+`sdk\qt6-arm32-static-gl-lto` for comparing.
+
+done the same day: his profiling run on the surface 2 (every run fine, probe 33/33) gave 10.9 billion counts,
+merged into `F:\qt-rt\pgo\gl\qtrt-gl-arm32-1128-s2.profdata` (xz copy in `pgo\`). the pgo gl sdk is built and
+installed as `sdk\qt6-arm32-static-gl`; the sampled unity files have no profile mismatch and the gui one alone
+has 329 functions with counts. qtrt-quick came out 13% smaller (27.5 against 31.5 mb). next: the bench kit
+`C:\handoff\qtrt-gl-bench-1.zip` (the tour, thinlto vs pgo, gpu and software renderer, 3 rounds). what it answers: the angle backend the
 probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
 `GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
 gpu vs software renderer fps, and the qml jit vs the interpreter.
