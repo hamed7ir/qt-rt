@@ -128,7 +128,11 @@ scripts\x64-test-configure.cmd + tests\run-x64-checks.ps1   the 8.1 paths on thi
 scripts\gl-host-build.ps1                  host qtshadertools + qtdeclarative (qsb, qmlcachegen, ...) into host-x64
 scripts\gl-build.ps1 -Mode arm32|x86       the gl sdk: qtbase (F:\qt-rt\src-gl, with 0004), qtshadertools,
                                            qtdeclarative, the angle dlls; build dirs on D:\qt-rt-build
-scripts\build-gl-tests.cmd arm32|x86       tests\qtrt-quick + tests\qtrt-glwidget against the gl sdk
+scripts\gl-build.ps1 -Mode arm32-instr     the counting gl sdk (sdk\qt6-arm32-static-gl-instr) for pgo
+scripts\gl-build.ps1 -Mode arm32-pgo -Profdata <file> -Tag <t>   the gl sdk from the counts, in the counting dirs
+scripts\build-gl-tests.cmd arm32|arm32-instr|x86   tests\qtrt-quick + tests\qtrt-glwidget against a gl sdk
+                                           (arm32-instr: counting apps + the widgets tour and the probe)
+tools\make-gl-profile-kit.py <name>        gl profiling kit -> C:\handoff\<name>.zip
 tests\run-gl-checks.ps1                    the x86 gl tests on this server
 tools\make-gl-kit.py <name>                gpu kit -> C:\handoff\<name>.zip
 ```

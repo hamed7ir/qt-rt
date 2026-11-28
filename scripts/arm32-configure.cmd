@@ -22,6 +22,10 @@ set GLARGS=-DFEATURE_opengl=OFF -DINPUT_opengl=no
 set ANGLE=F:/qt-rt/work/angle-v14
 if "%VARIANT%"=="lto" goto go
 if "%VARIANT%"=="gl" (set SRC=F:\qt-rt\src-gl& set BLD=D:\qt-rt-build& set PREFIX=F:/qt-rt/sdk/qt6-arm32-static-gl& goto glargs)
+rem gl-instr: the counting gl build (-> sdk\qt6-arm32-static-gl-instr); gl-pgo <profdata>: the final gl build from
+rem those counts, in the SAME folder (arm32-static-gl-instr: unity static functions are named by their path)
+if "%VARIANT%"=="gl-instr" (set SRC=F:\qt-rt\src-gl& set BLD=D:\qt-rt-build& set PGO=gen& set PREFIX=F:/qt-rt/sdk/qt6-arm32-static-gl-instr& goto glargs)
+if "%VARIANT%"=="gl-pgo" (set SRC=F:\qt-rt\src-gl& set BLD=D:\qt-rt-build& set PGO=use& set PROF=%~2& set PREFIX=F:/qt-rt/sdk/qt6-arm32-static-gl& goto glargs)
 if "%VARIANT%"=="instr" (set PGO=gen& set PREFIX=F:/qt-rt/sdk/qt6-arm32-static-instr& goto go)
 rem the pgo build installs as THE sdk (target_qt.conf keeps HostData relative to the prefix: no renaming later)
 if "%VARIANT%"=="pgo" (set PGO=use& set PROF=%~2& set PREFIX=F:/qt-rt/sdk/qt6-arm32-static& goto go)
@@ -36,6 +40,7 @@ set GLARGS=-DFEATURE_opengl=ON -DFEATURE_egl=ON -DEGL_INCLUDE_DIR=%ANGLE%/includ
 :go
 set BDIR=arm32-static-%VARIANT%
 if "%VARIANT%"=="pgo" set BDIR=arm32-static-instr
+if "%VARIANT%"=="gl-pgo" set BDIR=arm32-static-gl-instr
 if not "%~3"=="" set BDIR=%~3
 "%VS%\CMake\bin\cmake.exe" -G Ninja -DCMAKE_MAKE_PROGRAM="%VS%\Ninja\ninja.exe" ^
   -S %SRC%\qtbase -B %BLD%\%BDIR% ^

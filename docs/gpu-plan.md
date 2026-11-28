@@ -55,8 +55,34 @@ script), per-run cleanup, warm-up-free fps, cpu use, time to the first frame and
 - qt quick runs its basic render loop on angle (rendering on the gui thread); the next kit tries the threaded one.
 - every window logs "Unable to set dark window border" on 15035 (a windows 11 dwm attribute): harmless.
 
-next: `C:\handoff\qtrt-gl-3.zip` (the shader fix, more antialiased shapes in the scene, a threaded render loop
-run) on both tablets, the surface rt on 8.1 too. what it answers: the angle backend the
+## second device run (qtrt-gl-3, surface 2 / tegra 4, 15035)
+
+the scene got 13 more antialiased round shapes with borders (one spinning).
+
+| run | fps | cpu (one core) | first frame | js loop |
+|---|---|---|---|---|
+| qt quick, gpu, basic render loop | 60 | 54-57% | 0.7-0.8 s | 114 ms |
+| qt quick, gpu, jit off | 60 | 51% | 1.6 s | 628 ms |
+| qt quick, gpu, threaded render loop | 60 | 67% | 0.7 s | 115 ms |
+| qt quick, software renderer | 45 | 97-99% | 0.3-0.4 s | 115 ms |
+| QOpenGLWidget, gpu | 60 | 35-39% | 0.2-0.3 s | - |
+
+- the streaks are gone: every antialiased circle and rounded rect draws right with shader model 2.
+- with the bigger scene the gpu still holds 60 fps; the software renderer fell to 45 fps on a full core.
+- the jit also halves the time to the first frame (qml bindings run 2x faster at start-up).
+- the threaded render loop works on angle d3d9 (stable, same frames), at 10 points more cpu. it only pays off
+  when the gui thread is busy (js, layouts); the basic loop stays the default for now.
+
+still open: the surface rt (tegra 3, rt 8.1) has not run a gl kit.
+
+## pgo for the gl sdk (step 5, started 2026-11-28)
+
+the counting gl sdk (`sdk\qt6-arm32-static-gl-instr`, qtbase and qtdeclarative with -fprofile-generate) and its
+apps are built; the profiling kit `C:\handoff\qtrt-gl-profile-1.zip` runs a qml tour (`tests\qtrt-quick\Tour.qml`:
+controls, lists, text, animations, effects) on the gpu, with the interpreter and on the software renderer, the
+demo scene on both render loops, the QOpenGLWidget, the widgets tour and the probe. with the counts, the final gl
+sdk gets built in the counting build's folders (`scripts\gl-build.ps1 -Mode arm32-pgo`); the thinlto one stays as
+`sdk\qt6-arm32-static-gl-lto` for comparing. what it answers: the angle backend the
 probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
 `GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
 gpu vs software renderer fps, and the qml jit vs the interpreter.

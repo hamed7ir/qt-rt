@@ -1,8 +1,10 @@
 @echo off
 rem builds the gl test apps (tests\qtrt-quick, tests\qtrt-glwidget) against a gl sdk with its qt-cmake.bat,
 rem and copies the sdk's angle dlls (libEGL.dll, libGLESv2.dll) next to each exe.
-rem usage: build-gl-tests.cmd arm32|x86 [out folder]   (JOBS=n in the environment: ninja jobs, default 8)
+rem usage: build-gl-tests.cmd arm32|arm32-instr|x86 [out folder]   (JOBS=n in the environment: ninja jobs, default 8)
 rem   arm32: F:\qt-rt\sdk\qt6-arm32-static-gl, clean environment -> default out F:\qt-rt\out\tests\gl-arm32
+rem   arm32-instr: the counting apps (-DQTRT_PGO=gen) against sdk\qt6-arm32-static-gl-instr, plus the widgets tour
+rem     and the probe (their counts cover the gl sdk's widgets / network code) -> F:\qt-rt\out\tests\gl-arm32-instr
 rem   x86:   F:\qt-rt\sdk\qt6-x86-static-gl-test (test only), VS x64_x86 environment -> F:\qt-rt\out\tests\gl-x86
 setlocal
 set MODE=%~1
@@ -10,8 +12,9 @@ set VS=D:\Program Files\vs22buildtools
 set NINJADIR=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja
 set CMAKEDIR=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin
 if "%MODE%"=="arm32" goto arm32
+if "%MODE%"=="arm32-instr" goto arm32
 if "%MODE%"=="x86" goto x86
-echo usage: build-gl-tests.cmd arm32^|x86 [out folder]
+echo usage: build-gl-tests.cmd arm32^|arm32-instr^|x86 [out folder]
 exit /b 2
 
 :arm32
@@ -22,6 +25,10 @@ set LIBPATH=
 set SDK=F:\qt-rt\sdk\qt6-arm32-static-gl
 set OUT=F:\qt-rt\out\tests\gl-arm32
 set CMAKEEXTRA=
+if not "%MODE%"=="arm32-instr" goto go
+set SDK=F:\qt-rt\sdk\qt6-arm32-static-gl-instr
+set OUT=F:\qt-rt\out\tests\gl-arm32-instr
+set CMAKEEXTRA=-DQTRT_PGO=gen
 goto go
 
 :x86
@@ -38,6 +45,10 @@ rem (not RC: CMake reads an RC environment variable as the resource compiler)
 set ERRS=0
 call :cmake quick D:\repo\qt-rt\tests\qtrt-quick
 call :cmake glwidget D:\repo\qt-rt\tests\qtrt-glwidget
+if not "%MODE%"=="arm32-instr" goto built
+call :cmake tour D:\repo\qt-rt\tests\qtrt-tour
+call :cmake probe D:\repo\qt-rt\tests\qtrt-probe
+:built
 echo build-gl-tests rc=%ERRS%
 exit /b %ERRS%
 

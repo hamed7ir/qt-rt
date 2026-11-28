@@ -77,7 +77,9 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
 
     QQmlApplicationEngine engine;
-    engine.loadFromModule("QtRtQuick", "Main");
+    // QTRT_TOUR=1: pages of Qt Quick Controls, lists, text, animations and effects that change by themselves
+    const bool tour = qEnvironmentVariableIsSet("QTRT_TOUR");
+    engine.loadFromModule("QtRtQuick", tour ? "Tour" : "Main");
     if (engine.rootObjects().isEmpty()) {
         qWarning("qtrt-quick: QML did not load");
         qtrtcrashlog::finish(1);
@@ -134,8 +136,9 @@ int main(int argc, char *argv[])
             renderer = stats->glRenderer;
             version = stats->glVersion;
         }
-        const QString line = QStringLiteral("qtrt-quick backend=%1 gl_renderer=\"%2\" gl_version=\"%3\" ")
-                .arg(apiName(window->rendererInterface()->graphicsApi()), renderer, version)
+        const QString line = QStringLiteral("qtrt-quick scene=%1 backend=%2 gl_renderer=\"%3\" gl_version=\"%4\" ")
+                .arg(qEnvironmentVariableIsSet("QTRT_TOUR") ? QStringLiteral("tour") : QStringLiteral("main"),
+                     apiName(window->rendererInterface()->graphicsApi()), renderer, version)
                 + QStringLiteral("first_frame_ms=%1 frames=%2 fps=%3 cpu_pct=%4 ")
                 .arg(stats->firstFrameMs.load()).arg(n).arg(fps, 0, 'f', 1).arg(cpuPct, 0, 'f', 0)
                 + QStringLiteral("shot=%1 shot_colours=%2 size=%3x%4 js_mode=%5 js_ms=%6\n")
