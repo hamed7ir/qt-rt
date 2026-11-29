@@ -133,8 +133,8 @@ his surface rt ran qtrt-gl-3 and qtrt-gl-bench-1 on 2026-11-28. every run fine (
   empty: the server's es 3.0 run writes one, the tablets never do. both tablets offer GL_OES_get_program_binary.
   fixed the next day, see "shader cache on es 2.0" below.
 - the bench lines from the surface rt have an empty gl_renderer, while the same tour fills it on the surface 2
-  and on the server. the backend is opengl (qt quick says so, and the fps differ from the software runs). not
-  explained yet. the next kit should log `qt.qpa.gl` in the bench too.
+  and on the server. the backend is opengl (qt quick says so, and the fps differ from the software runs).
+  explained by the cache kit the next day: on rt 8.1 the scene graph starts while the qml loads (see below).
 
 pgo on the tegra 3 (qtrt-gl-bench-1, the qml tour, 3 rounds each):
 
@@ -194,8 +194,35 @@ not caught; then deleting the app's cache folder helps.
 device kit `C:\handoff\qtrt-gl-cache-1.zip` (`kit-gl-cache`, 14 runs, about 4 minutes): qt quick 3 times without a
 cache, 4 times with it (the first fills it), the per-program cache alone, the tour and the QOpenGLWidget in their
 own cache folders, the software renderer. every kit start gets new cache folders (`%LOCALAPPDATA%\qtrt-cache-*`).
-the events files also show why the surface rt's bench lines had no gl_renderer (the app now logs when the scene
-graph came up without a current context, and reads the strings at the first frame too).
+
+the surface rt (tegra 3, rt 8.1), 2026-11-29, every run fine (exit 0):
+
+| run | shader setup | first frame |
+|---|---|---|
+| qt quick, no cache (runs 2 and 3) | 501-514 ms | 1139-1169 ms |
+| qt quick with the cache: first start (fills it) | 467 ms | 1142 ms |
+| qt quick with the cache: the next 3 starts | 32-38 ms | 718-763 ms |
+| only qt's per-program cache: first start, next start | 678 ms, then 282 ms | 1345 ms, then 959 ms |
+| the qml tour, its own cache: first start, next start | 649 ms, then 41 ms | 1278 ms, then 880 ms |
+| QOpenGLWidget with cacheable shaders: first start, next start | 90 ms, then 30 ms (link) | |
+
+- qt quick's shader setup fell 93% (about 510 ms to 35 ms), and the first frame comes 0.4 s sooner (about
+  1150 ms to 730 ms) on every start after the first. filling the cache costs the first start nothing you can see.
+  60 fps, cpu use and the js loop are the same as before.
+- the frames drawn from cached shaders are right (shapes without streaks, text, the shader effect, the tour).
+- qt quick uses its single-file pipeline cache (45 kb per app). qt's per-program cache alone is slower here (282
+  ms): it reads one file per program from the flash. QOpenGLShaderProgram apps use that one: link 90 -> 30 ms.
+- the first start of the freshly unpacked qtrt-quick.exe waited 11.7 s before qt's code ran at all (the
+  glwidget exe's first start 1.2 s, every later start 0.07 s): windows on the new file, not qt. the first run
+  also read angle from the flash again (first frame 2.1 s), as in the earlier kits.
+- why the bench had no gl_renderer on the surface rt: on rt 8.1 the window is shown and the scene graph starts
+  while the qml loads. the qrhi is created, the pipeline cache seeded and the first pipelines built before
+  `engine.load()` returns, so signals connected after the load miss sceneGraphInitialized (on 15035 it comes
+  later, from the event loop). qtrt-quick now reads the strings at the first frame it sees, which may be the
+  second one (a few ms off, the same in every run). for apps: connect to the window before loading the qml, or
+  create the window hidden and show it after connecting.
+
+the surface 2 hasn't run this kit; its shaders took about 0.27 s per start before.
 
 ## what draws today
 

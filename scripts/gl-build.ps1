@@ -10,6 +10,7 @@
 #   functions by their path): their CMake cache moves to D:\qt-rt-build\trash\gl-pgo-<tag> and they are configured
 #   fresh in place; the thinlto gl sdk moves to sdk\qt6-arm32-static-gl-lto first (target_qt.conf HostData fixed).
 #   -Incremental: after a source change, rebuild the pgo sdk in those dirs as they are (no move, no new configure).
+#   the pgo sdk gets QT-RT-PGO.txt; with it there, no mode installs over it or renames it (they stop instead).
 # build dirs on D:\qt-rt-build. Log: F:\qt-rt\logs\gl-<mode>.log
 param([Parameter(Mandatory = $true)][ValidateSet('arm32', 'arm32-instr', 'arm32-pgo', 'x86')][string]$Mode,
       [ValidateSet('qtbase', 'qtshadertools', 'qtdeclarative', 'angle')][string]$From = 'qtbase',
@@ -30,6 +31,18 @@ switch ($Mode) {
             $angle = 'F:\qt-rt\work\angle-x86'; $conf = "$s\x86-gl-test-configure.cmd" }
 }
 if ($Incremental -and $Mode -ne 'arm32-pgo') { Say 'STOP: -Incremental is for -Mode arm32-pgo (the other modes reuse a configured dir anyway)'; exit 1 }
+# the pgo gl sdk carries QT-RT-PGO.txt (written at the end of -Mode arm32-pgo). no mode may put another build over
+# it or rename it: arm32 installs into <sdk>-lto or stops, arm32-pgo without -Incremental only moves a thinlto sdk
+# aside, arm32-instr refuses the dirs while they hold the pgo build (they are the same dirs).
+$pgoMark = 'F:\qt-rt\sdk\qt6-arm32-static-gl\QT-RT-PGO.txt'
+if ($Mode -eq 'arm32-instr') {
+    foreach ($d in @($b, "$b-qtdeclarative")) {
+        if ((Test-Path -LiteralPath "$d\CMakeCache.txt") -and ((Get-Content -LiteralPath "$d\CMakeCache.txt" -Raw) -match 'fprofile-use=')) {
+            Say "STOP: $d holds the pgo build now. a new counting build needs fresh dirs: move CMakeCache.txt, CMakeFiles and build.ninja there aside first"
+            exit 1
+        }
+    }
+}
 if ($Mode -eq 'arm32-pgo') {
     if (-not $Profdata -or -not (Test-Path -LiteralPath $Profdata) -or -not $Tag) { Say 'STOP: arm32-pgo needs -Profdata <file> and -Tag'; exit 1 }
     if ($Incremental) {
@@ -49,6 +62,10 @@ if ($Mode -eq 'arm32-pgo') {
         Say "incremental pgo rebuild in $b* (tag $Tag)"
     } elseif ($From -eq 'qtbase') {
         # the thinlto gl sdk steps aside (kept for comparing), the pgo one installs at the final prefix
+        if (Test-Path -LiteralPath $pgoMark) {
+            Say "STOP: $sdk is a pgo build already (QT-RT-PGO.txt). -Incremental rebuilds it after a source change; for a new profile move it aside yourself first"
+            exit 1
+        }
         if (Test-Path -LiteralPath "$sdk-lto") { Say "STOP: $sdk-lto exists already"; exit 1 }
         Move-Item -LiteralPath $sdk -Destination "$sdk-lto"
         (Get-Content -LiteralPath "$sdk-lto\bin\target_qt.conf") -replace '^HostData=\.\./qt6-arm32-static-gl$', 'HostData=../qt6-arm32-static-gl-lto' |
@@ -77,9 +94,14 @@ function Build([string]$dir, [string]$name) {
 # after the pgo swap the thinlto gl sdk lives in <sdk>-lto: -Mode arm32 installs there (cmake --install --prefix, then
 # the HostData line again), never over the pgo sdk that its build dirs still name as their prefix
 $dest = $sdk
-if ($Mode -eq 'arm32' -and (Test-Path -LiteralPath "$sdk-lto")) {
-    $dest = "$sdk-lto"
-    Say "thinlto build installs into $dest (the pgo gl sdk stays in $sdk)"
+if ($Mode -eq 'arm32') {
+    if (Test-Path -LiteralPath "$sdk-lto") {
+        $dest = "$sdk-lto"
+        Say "thinlto build installs into $dest (the pgo gl sdk stays in $sdk)"
+    } elseif (Test-Path -LiteralPath $pgoMark) {
+        Say "STOP: $sdk is the pgo gl sdk and there is no $sdk-lto to update: this mode would install a thinlto build over it"
+        exit 1
+    }
 }
 $steps = @('qtbase', 'qtshadertools', 'qtdeclarative', 'angle')
 foreach ($step in $steps[([array]::IndexOf($steps, $From))..3]) {
@@ -114,5 +136,12 @@ foreach ($step in $steps[([array]::IndexOf($steps, $From))..3]) {
         }
         Say "HostData -> ../qt6-arm32-static-gl-lto"
     }
+}
+if ($Mode -eq 'arm32-pgo') {
+    $how = if ($Incremental) { ' (incremental rebuild)' } else { '' }
+    Set-Content -LiteralPath $pgoMark -Encoding ascii -Value @(
+        'this sdk is the thinlto + pgo gl build (D:\repo\qt-rt\scripts\gl-build.ps1 -Mode arm32-pgo).',
+        "profile: $Profdata", "tag: $Tag$how", "built: $(Get-Date -Format s)")
+    Say "pgo mark -> $pgoMark"
 }
 Say 'DONE'
