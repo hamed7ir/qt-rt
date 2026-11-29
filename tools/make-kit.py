@@ -10,6 +10,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 READOBJ = 'F:/cr/rt24-cr/bin/llvm-readobj.exe'
 DEVDLLS = 'F:/kodi-rt/results/stage0-run1/dlls'
 APPS = [('gallery', 'gallery.exe'), ('probe', 'qtrt-probe.exe'), ('tour', 'qtrt-tour.exe')]
+# qmake-only checks (scripts/build-tests.cmd builds them with qmake alone): VLC 3.0.24's Qt 6 setup
+QMAKE_ONLY = [('vlcqt', 'qtrt-vlcqt.exe')]
 
 
 def sha256(p):
@@ -36,7 +38,7 @@ def main():
         sys.exit('kit folder exists already: ' + kit)
     exes = []
     for build in (('cmake',) if profile else ('cmake', 'qmake')):
-        for folder, exe in APPS:
+        for folder, exe in APPS + (QMAKE_ONLY if build == 'qmake' else []):
             p = os.path.join(out, build, folder, exe)
             if not os.path.isfile(p):
                 sys.exit('missing ' + p)

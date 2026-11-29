@@ -15,6 +15,10 @@ for %%d in (mscms.dll authz.dll odbc32.dll) do copy /y "%SystemRoot%\System32\%%
 
 for %%b in (cmake qmake) do call :probe %%b
 
+echo [%TIME%] qtrt-vlcqt (the qt parts vlc needs: svg, image formats, style, private headers; a few seconds)
+"bin\qmake\qtrt-vlcqt.exe" --log "%~dp0results\vlcqt" > "results\vlcqt-console.txt" 2>&1
+echo vlcqt exit code %ERRORLEVEL% (= number of FAIL lines) >> "%LOG%"
+
 echo [%TIME%] qtrt-tour (it clicks through styles, lists, text and dialogs by itself, hands off, about a minute)
 start "" /wait "bin\cmake\qtrt-tour.exe" --rounds 1 --log "%~dp0results\tour-cmake.txt"
 echo tour cmake exit code %ERRORLEVEL% >> "%LOG%"

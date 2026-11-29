@@ -21,10 +21,13 @@ def main():
     sdk, build = args[0], args[1]
     modules = args[2:] or ['qtbase']
     lic_root = os.path.join(sdk, 'LICENSES')
+    # a gl sdk (with angle) carries the gl-only patches; the widgets sdk does not
+    gl_sdk = os.path.isdir(os.path.join(sdk, 'angle'))
     for m in ([] if note_only else modules):
         dst = os.path.join(lic_root, m)
         if os.path.lexists(dst):
-            sys.exit('exists already: ' + dst)
+            print('licences there already, kept:', dst)  # a module added later (qtsvg) gets only its own
+            continue
         shutil.copytree(os.path.join(SRC, m, 'LICENSES'), dst)
         att = os.path.join(dst, 'attributions')
         os.makedirs(att)
@@ -49,9 +52,11 @@ def main():
         series = os.path.join(pdir, 'series.txt')
         if os.path.isfile(series):
             for row in open(series):
-                name = row.split('\t')[0].strip()
-                if name:
-                    lines.append('  %s/%s  sha256 %s' % (m, name, sha256(os.path.join(pdir, name))))
+                name, _, desc = row.partition('\t')
+                name = name.strip()
+                if not name or (desc.startswith('the gl sdk') and not gl_sdk):
+                    continue  # 0004 is only in the gl sdk
+                lines.append('  %s/%s  sha256 %s' % (m, name, sha256(os.path.join(pdir, name))))
     cache = {}
     cpath = os.path.join(build, 'CMakeCache.txt')
     if os.path.isfile(cpath):
@@ -63,6 +68,10 @@ def main():
     prof = cache.get('QTRT_PROFDATA', '')
     if cache.get('QTRT_PGO') == 'use' and prof and os.path.isfile(prof):
         lines.append('profile: %s  sha256 %s (copy in the repo: pgo\\%s.xz)' % (prof, sha256(prof), os.path.basename(prof)))
+    later = [m for m in modules if m in ('qtsvg', 'qtimageformats', 'qttranslations')]
+    if later:
+        lines.append('added later with scripts\\module-configure.cmd: %s (thinlto, no pgo: the profile has no counts '
+                     'for them)' % ', '.join(later))
     lines += ['', 'compiler: ' + ver, 'configure: see CMakeCache.txt in the build dir and scripts\\*-configure.cmd',
               '', 'licence: qt is lgpl-3 / gpl (see LICENSES). apps that link this static qt must follow the lgpl:',
               'ship the licence texts and let people relink (object files, or the sources plus these patches).', '']

@@ -15,10 +15,10 @@ on the build server:
 | folder | what |
 |---|---|
 | `F:\qt-rt\sdk\host-x64` | x64 host qt: moc, rcc, uic, qmake, lrelease, lupdate, ... (msvc) |
-| `F:\qt-rt\sdk\qt6-arm32-static` | static arm32 qtbase, /MT, thinlto + pgo (counts from the surface 2), use this one |
+| `F:\qt-rt\sdk\qt6-arm32-static` | static arm32 qtbase + qtsvg, /MT, thinlto + pgo (counts from the surface 2), use this one |
 | `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing) |
 | `F:\qt-rt\sdk\qt6-arm32-static-instr` | the counting build for profiling runs (apps linked with it write .profraw) |
-| `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), thinlto + pgo (counts from the gl profiling run on the surface 2) |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), qtsvg, thinlto + pgo (counts from the gl profiling run on the surface 2) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl-lto` | the gl sdk without pgo (for comparing; from 11-28, before the shader cache fix; tier 2 of `cleanup\cleanup-qtrt.ps1` removes it) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl-instr` | the counting gl build for profiling runs |
 | `F:\qt-rt\sdk\qt6-x86-static-gl-test` | the gl sdk as x86, to run the gl tests on this server with venetium's x86 angle (test only) |
@@ -29,8 +29,14 @@ vcruntime, msvcp or ucrtbase. an app is one exe that only imports windows system
 the static libs hold llvm bitcode (thinlto). link them with rt2.4 lld-link. msvc link.exe or another
 llvm can't read them.
 
-modules: core, gui, widgets, network (schannel tls), sql + sqlite, concurrent, xml, testlib.
+modules: core, gui, widgets, network (schannel tls), sql + sqlite, concurrent, xml, testlib, svg (with the
+svg image format and icon engine). image formats: svg, jpeg, ico, gif.
 styles: fusion, windows, windowsvista. no opengl, no vulkan, no icu, no odbc.
+
+for vlc: the widgets sdk has what vlc 3.0.24's qt 6 interface asks for (its `modules/gui/qt/qt6.pro`:
+`QT = core gui svg widgets`, the static plugins qsvgicon, qsvg, qjpeg, qico, qwindows and qmodernwindowsstyle,
+plus gui-private for its private-gui.pro check). vlc finds qt 6 through qmake, and the sdk's qmake builds that
+setup: `tests\qtrt-vlcqt` (a copy of vlc's .pro) builds with it and checks every piece. vlc itself comes later.
 
 ## build an app
 
@@ -129,9 +135,13 @@ scripts\arm32-configure.cmd instr          counting build for pgo -> build\arm32
 scripts\arm32-configure.cmd pgo <file>     final pgo build -> build\arm32-static-pgo
 scripts\ninja-chunk.ps1 -BuildDir <dir> -Log <log>     ninja in 25 minute chunks (rc 2 = run it again)
 cmake --install <dir>
-tools\finish-sdk.py <sdk> <build>          licence texts + QT-RT-SOURCE.txt into the sdk
+tools\finish-sdk.py <sdk> <build> [module...]   licence texts + QT-RT-SOURCE.txt into the sdk (modules
+                                           default qtbase; existing licence folders are kept)
+scripts\module-configure.cmd widgets|gl <module>   one more module (qtsvg) against an installed sdk, build dir
+                                           F:\qt-rt\build\arm32-static[-gl]-<module>; then ninja-chunk + install
 tools\export-patches.py                    patches\qtbase\*.patch from F:\qt-rt\src\qtbase (git index = tarball)
-scripts\build-tests.cmd [sdk] [out] [arm32|arm32-instr|x64]   gallery, qtrt-probe, qtrt-tour (cmake + qmake)
+scripts\build-tests.cmd [sdk] [out] [arm32|arm32-instr|x64]   gallery, qtrt-probe, qtrt-tour (cmake + qmake),
+                                           qtrt-vlcqt (qmake only, like vlc)
 tools\check-pe.py                          arm32, subsystem 6.02, static crt, every import on rt 8.1
 tools\make-kit.py <tests out> <name> [--profile]   device kit -> C:\handoff\<name>.zip
 tools\merge-profiles.py <out> <prof dir>...        .profraw from the tablets -> .profdata

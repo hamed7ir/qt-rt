@@ -7,7 +7,7 @@ whoami /groups | find "S-1-16-12288" >nul
 if errorlevel 1 goto noadmin
 
 set KITPARENT=0
-for %%e in (qtrt-probe.exe gallery.exe qtrt-tour.exe) do (
+for %%e in (qtrt-probe.exe gallery.exe qtrt-tour.exe qtrt-vlcqt.exe) do (
   reg query "%LD%\%%e" /v KitMadeLocalDumpsKey >nul 2>&1 && set KITPARENT=1
   reg delete "%LD%\%%e" /f >nul 2>&1
 )

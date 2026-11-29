@@ -1,6 +1,7 @@
 @echo off
 rem builds the test apps (Qt's widgets gallery + qtrt-probe) against an installed Qt RT SDK,
-rem with CMake (the SDK's qt-cmake.bat) and with qmake (+ nmake).
+rem with CMake (the SDK's qt-cmake.bat) and with qmake (+ nmake). qtrt-vlcqt (VLC 3.0.24's Qt 6 setup: svg,
+rem static plugins, gui-private) is built with qmake only, like VLC's configure does.
 rem usage: build-tests.cmd [sdk folder] [out folder] [arm32|arm32-instr|x64] [extra qmake args...]
 rem   arm32 (default): clean environment, the target spec and the toolchain file carry every path
 rem   arm32-instr: counting (PGO) apps against the instrumented SDK, CMake only (-DQTRT_PGO=gen)
@@ -44,6 +45,7 @@ if "%MODE%"=="arm32-instr" goto done
 call :qmake gallery F:\qt-rt\src\qtbase\examples\widgets\gallery\gallery.pro
 call :qmake probe D:\repo\qt-rt\tests\qtrt-probe\qtrt-probe.pro
 call :qmake tour D:\repo\qt-rt\tests\qtrt-tour\qtrt-tour.pro
+call :qmake vlcqt D:\repo\qt-rt\tests\qtrt-vlcqt\qtrt-vlcqt.pro
 :done
 echo build-tests rc=%ERRS%
 exit /b %ERRS%

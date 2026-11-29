@@ -8,8 +8,11 @@ the programs:
   locale, time zone, files and settings, threads, c++ exceptions, sqlite, xml, process,
   images, clipboard, dns and https) and writes a report.
 - gallery.exe is qt's widgets gallery. look at it and click around.
+- qtrt-tour.exe clicks through styles, lists, text and dialogs by itself.
+- qtrt-vlcqt.exe checks the qt parts vlc's interface needs: svg pictures and icons, the jpeg and
+  ico formats, the windows style and qt's private headers. it runs a few seconds, no window.
 - bin\cmake and bin\qmake have the same programs, built once with cmake and once with qmake.
-  both have to work, because fort firewall rt builds with qmake.
+  both have to work, because fort firewall rt and vlc build with qmake.
 
 how to run:
 1. copy the whole folder to the tablet, for example to the desktop.
