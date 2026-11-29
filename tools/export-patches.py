@@ -45,7 +45,10 @@ GL_SERIES = [
      'ANGLE\'s default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names '
      'for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, '
      'QRhiWidget and QT_WIDGETS_RHI default to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil '
-     'renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil); fixes in the Krita code '
+     'renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil), shader program binaries '
+     'on OpenGL ES 2.0 through GL_OES_get_program_binary (Qt\'s shader disk cache had that path only in opengles2 '
+     'builds and QRhiGles2 used program binaries only from ES 3.0, so ANGLE on D3D9 never kept a compiled shader '
+     'and every Qt Quick start compiled them all again); fixes in the Krita code '
      'from a review: adopted native contexts (sharing, ownership), lost contexts destroyed not leaked, a surface '
      'failure no longer kills the context, a failed static context is not tried again, null checks (swapchain, '
      'EGL helpers, RenderDoc helper); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests',

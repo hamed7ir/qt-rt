@@ -1,17 +1,26 @@
 # Qt RT SDK: packs the gpu kit (qtrt-quick + qtrt-glwidget against the gl sdk, with venetium's angle) into
-# C:\handoff.  python -I make-gl-kit.py <name> [tests dir]   (tests dir: scripts\build-gl-tests.cmd arm32 output)
-# bin\quick and bin\glwidget get libEGL.dll + libGLESv2.dll from the sdk's angle folder, bin\quick-noangle gets
-# the qt quick test alone (it must fall back to the software renderer). every exe and dll goes through check-pe.
+# C:\handoff.  python -I make-gl-kit.py <name> [tests dir] [--kit kit-gl-cache]
+# (tests dir: scripts\build-gl-tests.cmd arm32 output; --kit: the repo folder with the run script + readme,
+# default kit-gl). bin\quick and bin\glwidget get libEGL.dll + libGLESv2.dll from the sdk's angle folder;
+# kit-gl also gets bin\quick-noangle, the qt quick test alone (it must fall back to the software renderer).
+# every exe and dll goes through check-pe.
 import hashlib, os, shutil, subprocess, sys, zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-name = sys.argv[1]
-tests = sys.argv[2] if len(sys.argv) > 2 else 'F:/qt-rt/out/tests/gl-arm32'
+args = sys.argv[1:]
+KITSRC = 'kit-gl'
+if '--kit' in args:
+    i = args.index('--kit')
+    KITSRC = args[i + 1]
+    del args[i:i + 2]
+name = args[0]
+tests = args[1] if len(args) > 1 else 'F:/qt-rt/out/tests/gl-arm32'
 ANGLE = 'F:/qt-rt/sdk/qt6-arm32-static-gl/angle'
 DLLS = [ANGLE + '/libEGL.dll', ANGLE + '/libGLESv2.dll']
 BIN = {'quick': [tests + '/quick/qtrt-quick.exe'] + DLLS,
-       'quick-noangle': [tests + '/quick/qtrt-quick.exe'],
        'glwidget': [tests + '/glwidget/qtrt-glwidget.exe'] + DLLS}
+if KITSRC == 'kit-gl':
+    BIN['quick-noangle'] = [tests + '/quick/qtrt-quick.exe']
 kit = 'F:/qt-rt/kits/' + name
 
 
@@ -38,8 +47,8 @@ for sub, ps in BIN.items():
     for p in ps:
         shutil.copy2(p, kit + '/bin/' + sub)
 shutil.copy2(ANGLE + '/LICENSE-angle.txt', kit + '/LICENSE-angle.txt')
-for f in os.listdir(REPO + '/kit-gl'):
-    b = open(REPO + '/kit-gl/' + f, 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+for f in os.listdir(REPO + '/' + KITSRC):
+    b = open(REPO + '/' + KITSRC + '/' + f, 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
     open(kit + '/' + f, 'wb').write(b)
 with open(kit + '/check-pe.txt', 'w', newline='\r\n') as o:
     o.write(chk.stdout)

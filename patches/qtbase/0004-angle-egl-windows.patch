@@ -1,4 +1,4 @@
-Qt RT SDK: the gl sdk, on top of 0001-0003: ANGLE (OpenGL ES through EGL) back in the Windows platform plugin. Krita's Qt 6.11.3 fork (github.com/dimula73/qtbase, branch for-krita/6.11.3: 927cee712e 731ab8bba8 8ec599f593 f5a65b7761 7ad4a8bc17 95bb9c74f1 72a68d87fd 02216d26ba 1efb3f6434 261c23275e 14ebe92549 7f50d93a7f 1a543f2832 77d2b02daf 70086804f9) ported to 6.12.1. libEGL / libGLESv2 / opengl32 are loaded at run time (nothing in Qt calls GL or EGL directly on Windows any more); plus: EGL headers only (a static Qt puts no libEGL.lib on the link line of apps), on 32-bit ARM the ANGLE backend is picked by a Direct3D 11 feature level probe (9_3 or better -> D3D11, else D3D9; Venetium 0045) with no retry through ANGLE's default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, QRhiWidget and QT_WIDGETS_RHI default to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil); fixes in the Krita code from a review: adopted native contexts (sharing, ownership), lost contexts destroyed not leaked, a surface failure no longer kills the context, a failed static context is not tried again, null checks (swapchain, EGL helpers, RenderDoc helper); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests
+Qt RT SDK: the gl sdk, on top of 0001-0003: ANGLE (OpenGL ES through EGL) back in the Windows platform plugin. Krita's Qt 6.11.3 fork (github.com/dimula73/qtbase, branch for-krita/6.11.3: 927cee712e 731ab8bba8 8ec599f593 f5a65b7761 7ad4a8bc17 95bb9c74f1 72a68d87fd 02216d26ba 1efb3f6434 261c23275e 14ebe92549 7f50d93a7f 1a543f2832 77d2b02daf 70086804f9) ported to 6.12.1. libEGL / libGLESv2 / opengl32 are loaded at run time (nothing in Qt calls GL or EGL directly on Windows any more); plus: EGL headers only (a static Qt puts no libEGL.lib on the link line of apps), on 32-bit ARM the ANGLE backend is picked by a Direct3D 11 feature level probe (9_3 or better -> D3D11, else D3D9; Venetium 0045) with no retry through ANGLE's default display, QT_ANGLE_PLATFORM works without QT_OPENGL=angle there, the ANGLE extension names for ES 2 contexts in getProcAddress, null checks for the optional debug hook, no INFO lines on stdout, QRhiWidget and QT_WIDGETS_RHI default to OpenGL on 32-bit ARM, QRhiGles2 drops a separate stencil renderbuffer that cannot be attached (ANGLE on D3D9 has no packed depth-stencil), shader program binaries on OpenGL ES 2.0 through GL_OES_get_program_binary (Qt's shader disk cache had that path only in opengles2 builds and QRhiGles2 used program binaries only from ES 3.0, so ANGLE on D3D9 never kept a compiled shader and every Qt Quick start compiled them all again); fixes in the Krita code from a review: adopted native contexts (sharing, ownership), lost contexts destroyed not leaked, a surface failure no longer kills the context, a failed static context is not tried again, null checks (swapchain, EGL helpers, RenderDoc helper); QT_RT_FORCE_ARM32_GL=1 takes the 32-bit ARM paths on x86 / x64 for tests
 
 diff --git a/cmake/3rdparty/extra-cmake-modules/find-modules/FindEGL.cmake b/cmake/3rdparty/extra-cmake-modules/find-modules/FindEGL.cmake
 index 420d06b..250446a 100644
@@ -799,6 +799,104 @@ index 16c5f97..8b10271 100644
      // On systems without KHR_get_all_proc_addresses and without
      // dynamic linking there still has to be a way to access the
      // standard GLES functions. QOpenGL(Extra)Functions never makes
+diff --git a/src/gui/opengl/qopenglprogrambinarycache.cpp b/src/gui/opengl/qopenglprogrambinarycache.cpp
+index 978525a..a35be8d 100644
+--- a/src/gui/opengl/qopenglprogrambinarycache.cpp
++++ b/src/gui/opengl/qopenglprogrambinarycache.cpp
+@@ -184,13 +184,15 @@ bool QOpenGLProgramBinaryCache::setProgramBinary(uint programId, uint blobFormat
+         if (error == GL_NO_ERROR || error == GL_CONTEXT_LOST)
+             break;
+     }
+-#if QT_CONFIG(opengles2)
++    // Qt RT: the OES call in every build (see the header)
+     if (context->isOpenGLES() && context->format().majorVersion() < 3) {
+         initializeProgramBinaryOES(context);
++        if (!programBinaryOES)
++            return false;
+         programBinaryOES(programId, blobFormat, p, blobSize);
+-    } else
+-#endif
+-    funcs->glProgramBinary(programId, blobFormat, p, blobSize);
++    } else {
++        funcs->glProgramBinary(programId, blobFormat, p, blobSize);
++    }
+ 
+     GLenum err = funcs->glGetError();
+     if (err != GL_NO_ERROR) {
+@@ -366,8 +368,13 @@ bool QOpenGLProgramBinaryCache::load(const QByteArray &cacheKey, uint programId)
+     }
+ 
+     const uchar *p = reader.cursor();
+-    return setProgramBinary(programId, blobFormat, p, blobSize)
+-        && m_memCache.insert(cacheKey, new MemCacheEntry(p, blobSize, blobFormat));
++    if (!setProgramBinary(programId, blobFormat, p, blobSize)) {
++        // Qt RT: the driver refused it (another ANGLE build, driver or adapter behind the same GL strings):
++        // drop the file like any other unusable one, else every start tries it again
++        undertaker.setActive();
++        return false;
++    }
++    return m_memCache.insert(cacheKey, new MemCacheEntry(p, blobSize, blobFormat));
+ }
+ 
+ static inline void writeUInt(uchar **p, quint32 value)
+@@ -455,13 +462,14 @@ void QOpenGLProgramBinaryCache::save(const QByteArray &cacheKey, uint programId)
+         *p++ = 0;
+ 
+     GLint outSize = 0;
+-#if QT_CONFIG(opengles2)
++    // Qt RT: the OES call in every build (see the header); without it outSize stays 0 and nothing is saved
+     if (context->isOpenGLES() && context->format().majorVersion() < 3) {
+         initializeProgramBinaryOES(context);
+-        getProgramBinaryOES(programId, blobSize, &outSize, &blobFormat, p);
+-    } else
+-#endif
+-    funcs->glGetProgramBinary(programId, blobSize, &outSize, &blobFormat, p);
++        if (getProgramBinaryOES)
++            getProgramBinaryOES(programId, blobSize, &outSize, &blobFormat, p);
++    } else {
++        funcs->glGetProgramBinary(programId, blobSize, &outSize, &blobFormat, p);
++    }
+     if (blobSize != outSize) {
+         qCDebug(lcOpenGLProgramDiskCache, "glGetProgramBinary returned size %d instead of %d", outSize, blobSize);
+         return;
+@@ -474,7 +482,6 @@ void QOpenGLProgramBinaryCache::save(const QByteArray &cacheKey, uint programId)
+         qCDebug(lcOpenGLProgramDiskCache, "Failed to write %s to shader cache", qPrintable(filename));
+ }
+ 
+-#if QT_CONFIG(opengles2)
+ void QOpenGLProgramBinaryCache::initializeProgramBinaryOES(QOpenGLContext *context)
+ {
+     if (m_programBinaryOESInitialized)
+@@ -485,7 +492,6 @@ void QOpenGLProgramBinaryCache::initializeProgramBinaryOES(QOpenGLContext *conte
+     getProgramBinaryOES = (void (QOPENGLF_APIENTRYP)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, GLvoid *binary))context->getProcAddress("glGetProgramBinaryOES");
+     programBinaryOES = (void (QOPENGLF_APIENTRYP)(GLuint program, GLenum binaryFormat, const GLvoid *binary, GLint length))context->getProcAddress("glProgramBinaryOES");
+ }
+-#endif
+ 
+ QOpenGLProgramBinarySupportCheck::QOpenGLProgramBinarySupportCheck(QOpenGLContext *context)
+     : QOpenGLSharedResource(context->shareGroup()),
+diff --git a/src/gui/opengl/qopenglprogrambinarycache_p.h b/src/gui/opengl/qopenglprogrambinarycache_p.h
+index dc375d5..d44afa4 100644
+--- a/src/gui/opengl/qopenglprogrambinarycache_p.h
++++ b/src/gui/opengl/qopenglprogrambinarycache_p.h
+@@ -67,12 +67,13 @@ private:
+         uint format;
+     };
+     QCache<QByteArray, MemCacheEntry> m_memCache;
+-#if QT_CONFIG(opengles2)
+-    void (QOPENGLF_APIENTRYP programBinaryOES)(GLuint program, GLenum binaryFormat, const GLvoid *binary, GLsizei length);
+-    void (QOPENGLF_APIENTRYP getProgramBinaryOES)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, GLvoid *binary);
++    // Qt RT: GL_OES_get_program_binary for OpenGL ES 2.0 contexts, in every build, not only with
++    // opengles2: a desktop OpenGL build can get an ES 2.0 context at run time too (ANGLE through EGL on
++    // Windows). The ES 3.0 calls fail on such a context, so nothing was ever saved or loaded there.
++    void (QOPENGLF_APIENTRYP programBinaryOES)(GLuint program, GLenum binaryFormat, const GLvoid *binary, GLsizei length) = nullptr;
++    void (QOPENGLF_APIENTRYP getProgramBinaryOES)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, GLvoid *binary) = nullptr;
+     void initializeProgramBinaryOES(QOpenGLContext *context);
+     bool m_programBinaryOESInitialized = false;
+-#endif
+     QMutex m_mutex;
+ };
+ 
 diff --git a/src/gui/painting/qbackingstoredefaultcompositor.cpp b/src/gui/painting/qbackingstoredefaultcompositor.cpp
 index 265dd34..59c8889 100644
 --- a/src/gui/painting/qbackingstoredefaultcompositor.cpp
@@ -1029,10 +1127,46 @@ index 4ebb5f7..d3c2978 100644
  
  #if QT_CONFIG(xcb)
 diff --git a/src/gui/rhi/qrhigles2.cpp b/src/gui/rhi/qrhigles2.cpp
-index cb60640..0df91fd 100644
+index cb60640..9f47d99 100644
 --- a/src/gui/rhi/qrhigles2.cpp
 +++ b/src/gui/rhi/qrhigles2.cpp
-@@ -1218,6 +1218,8 @@ bool QRhiGles2::create(QRhi::Flags flags)
+@@ -1079,14 +1079,32 @@ bool QRhiGles2::create(QRhi::Flags flags)
+ 
+     // Program binary support: only the core stuff, do not bother with the old
+     // extensions like GL_OES_get_program_binary
+-    if (caps.gles)
++    // Qt RT: ...except on OpenGL ES 2.0, where the extension is the only way. ANGLE on Direct3D 9 (the Tegra
++    // tablets) is ES 2.0: without program binaries the pipeline cache is never written and every start
++    // compiles every shader again (0.6-0.7 s on a Tegra 3). The OES calls are the ES 3.0 ones with a suffix,
++    // and the enums are the same.
++    glGetProgramBinaryOES = nullptr;
++    glProgramBinaryOES = nullptr;
++    if (caps.gles) {
+         caps.programBinary = caps.ctxMajor >= 3; // ES 3.0
+-    else
++        if (!caps.programBinary && ctx->hasExtension("GL_OES_get_program_binary")) {
++            glGetProgramBinaryOES = reinterpret_cast<void(QOPENGLF_APIENTRYP)(GLuint, GLsizei, GLsizei *, GLenum *, void *)>(
++                ctx->getProcAddress(QByteArrayLiteral("glGetProgramBinaryOES")));
++            glProgramBinaryOES = reinterpret_cast<void(QOPENGLF_APIENTRYP)(GLuint, GLenum, const void *, GLint)>(
++                ctx->getProcAddress(QByteArrayLiteral("glProgramBinaryOES")));
++            if (!glGetProgramBinaryOES || !glProgramBinaryOES) {
++                glGetProgramBinaryOES = nullptr;
++                glProgramBinaryOES = nullptr;
++            }
++            caps.programBinary = glProgramBinaryOES != nullptr;
++        }
++    } else {
+         caps.programBinary = caps.ctxMajor > 4 || (caps.ctxMajor == 4 && caps.ctxMinor >= 1); // 4.1
++    }
+ 
+     if (caps.programBinary) {
+         GLint fmtCount = 0;
+-        f->glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &fmtCount);
++        f->glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &fmtCount); // = GL_NUM_PROGRAM_BINARY_FORMATS_OES
+         if (fmtCount < 1)
+             caps.programBinary = false;
+     }
+@@ -1218,6 +1236,8 @@ bool QRhiGles2::create(QRhi::Flags flags)
          caps.glesMultiviewMultisampleRenderToTexture = false;
      }
  
@@ -1041,7 +1175,7 @@ index cb60640..0df91fd 100644
      caps.unpackRowLength = !caps.gles || caps.ctxMajor >= 3;
  
      if (caps.gles)
-@@ -1409,7 +1411,7 @@ bool QRhiGles2::isYUpInFramebuffer() const
+@@ -1409,7 +1429,7 @@ bool QRhiGles2::isYUpInFramebuffer() const
  
  bool QRhiGles2::isYUpInNDC() const
  {
@@ -1050,7 +1184,42 @@ index cb60640..0df91fd 100644
  }
  
  bool QRhiGles2::isClipDepthZeroToOne() const
-@@ -6090,6 +6092,7 @@ bool QGles2RenderBuffer::create()
+@@ -5877,7 +5897,10 @@ QRhiGles2::ProgramCacheResult QRhiGles2::tryLoadFromDiskOrPipelineCache(const QR
+                     if (err == GL_NO_ERROR || err == GL_CONTEXT_LOST)
+                         break;
+                 }
+-                f->glProgramBinary(program, it->format, it->data.constData(), it->data.size());
++                if (glProgramBinaryOES) // Qt RT: OpenGL ES 2.0, see create()
++                    glProgramBinaryOES(program, it->format, it->data.constData(), GLint(it->data.size()));
++                else
++                    f->glProgramBinary(program, it->format, it->data.constData(), it->data.size());
+                 err = f->glGetError();
+                 if (err == GL_NO_ERROR) {
+                     GLint linkStatus = 0;
+@@ -5922,9 +5945,20 @@ void QRhiGles2::trySaveToPipelineCache(GLuint program, const QByteArray &cacheKe
+         QByteArray blob(blobSize, Qt::Uninitialized);
+         GLint outSize = 0;
+         GLenum binaryFormat = 0;
+-        f->glGetProgramBinary(program, blobSize, &outSize, &binaryFormat, blob.data());
+-        if (blobSize == outSize)
++        if (glGetProgramBinaryOES) // Qt RT: OpenGL ES 2.0, see create()
++            glGetProgramBinaryOES(program, blobSize, &outSize, &binaryFormat, blob.data());
++        else
++            f->glGetProgramBinary(program, blobSize, &outSize, &binaryFormat, blob.data());
++        if (blobSize > 0 && blobSize == outSize) { // Qt RT: no empty entries when the driver gave nothing
+             m_pipelineCache.insertWithCapacityLimit(cacheKey, { binaryFormat, blob });
++        } else if (force) {
++            // Qt RT: and no stale one either: force means the entry there just failed to load
++            auto it = m_pipelineCache.data.find(cacheKey);
++            if (it != m_pipelineCache.data.end()) {
++                m_pipelineCache.dataByteSize -= qrhiBinaryCacheEntryByteSize(*it);
++                m_pipelineCache.data.erase(it);
++            }
++        }
+     }
+ }
+ 
+@@ -6090,6 +6124,7 @@ bool QGles2RenderBuffer::create()
  
      QRHI_RES_RHI(QRhiGles2);
      samples = rhiD->effectiveSampleCount(m_sampleCount);
@@ -1058,7 +1227,7 @@ index cb60640..0df91fd 100644
  
      if (m_flags.testFlag(UsedWithSwapChainOnly)) {
          if (m_type == DepthStencil)
-@@ -6108,6 +6111,7 @@ bool QGles2RenderBuffer::create()
+@@ -6108,6 +6143,7 @@ bool QGles2RenderBuffer::create()
  
      switch (m_type) {
      case QRhiRenderBuffer::DepthStencil:
@@ -1066,7 +1235,7 @@ index cb60640..0df91fd 100644
          if (rhiD->caps.msaaRenderBuffer && samples > 1) {
              if (rhiD->caps.glesMultisampleRenderToTexture) {
                  // Must match the logic in QGles2TextureRenderTarget::create().
-@@ -6135,10 +6139,16 @@ bool QGles2RenderBuffer::create()
+@@ -6135,10 +6171,16 @@ bool QGles2RenderBuffer::create()
              const GLenum stencilStorage = rhiD->caps.gles ? GL_STENCIL_INDEX8 : GL_STENCIL_INDEX;
              rhiD->f->glRenderbufferStorage(GL_RENDERBUFFER, depthStorage,
                                             size.width(), size.height());
@@ -1087,7 +1256,7 @@ index cb60640..0df91fd 100644
          }
          break;
      case QRhiRenderBuffer::Color:
-@@ -6186,6 +6196,7 @@ bool QGles2RenderBuffer::createFrom(NativeRenderBuffer src)
+@@ -6186,6 +6228,7 @@ bool QGles2RenderBuffer::createFrom(NativeRenderBuffer src)
  
      QRHI_RES_RHI(QRhiGles2);
      samples = rhiD->effectiveSampleCount(m_sampleCount);
@@ -1095,7 +1264,7 @@ index cb60640..0df91fd 100644
  
      if (m_flags.testFlag(UsedWithSwapChainOnly))
          qWarning("RenderBuffer: UsedWithSwapChainOnly is meaningless when importing an existing native object");
-@@ -6770,7 +6781,7 @@ bool QGles2TextureRenderTarget::create()
+@@ -6770,7 +6813,7 @@ bool QGles2TextureRenderTarget::create()
                  if (depthRbD->stencilRenderbuffer) {
                      rhiD->f->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                                         depthRbD->stencilRenderbuffer);
@@ -1104,7 +1273,7 @@ index cb60640..0df91fd 100644
                      // packed depth-stencil
                      rhiD->f->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                                         depthRbD->renderbuffer);
-@@ -6899,6 +6910,25 @@ bool QGles2TextureRenderTarget::create()
+@@ -6899,6 +6942,25 @@ bool QGles2TextureRenderTarget::create()
      d.rp = QRHI_RES(QGles2RenderPassDescriptor, m_renderPassDesc);
  
      GLenum status = rhiD->f->glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -1131,7 +1300,7 @@ index cb60640..0df91fd 100644
          qWarning("Framebuffer incomplete: 0x%x", status);
          return false;
 diff --git a/src/gui/rhi/qrhigles2_p.h b/src/gui/rhi/qrhigles2_p.h
-index dfa594f..5eab8b5 100644
+index dfa594f..c67050a 100644
 --- a/src/gui/rhi/qrhigles2_p.h
 +++ b/src/gui/rhi/qrhigles2_p.h
 @@ -76,6 +76,7 @@ struct QGles2RenderBuffer : public QRhiRenderBuffer
@@ -1142,7 +1311,17 @@ index dfa594f..5eab8b5 100644
      int samples;
      bool owns = true;
      uint generation = 0;
-@@ -1071,7 +1072,9 @@ public:
+@@ -1009,6 +1010,9 @@ public:
+     void (QOPENGLF_APIENTRYP glRenderbufferStorageMultisampleEXT)(GLenum, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;
+     void (QOPENGLF_APIENTRYP glMultiDrawArraysIndirect)(GLenum, const void *, GLsizei, GLsizei) = nullptr;
+     void (QOPENGLF_APIENTRYP glMultiDrawElementsIndirect)(GLenum, GLenum, const void *, GLsizei, GLsizei) = nullptr;
++    // Qt RT: GL_OES_get_program_binary on OpenGL ES 2.0 (set in create(), null on every other context)
++    void (QOPENGLF_APIENTRYP glGetProgramBinaryOES)(GLuint, GLsizei, GLsizei *, GLenum *, void *) = nullptr;
++    void (QOPENGLF_APIENTRYP glProgramBinaryOES)(GLuint, GLenum, const void *, GLint) = nullptr;
+     uint vao = 0;
+     struct Caps {
+         Caps()
+@@ -1071,7 +1075,9 @@ public:
                glesMultisampleRenderToTexture(false),
                glesMultiviewMultisampleRenderToTexture(false),
                unpackRowLength(false),
@@ -1153,7 +1332,7 @@ index dfa594f..5eab8b5 100644
          { }
          int ctxMajor;
          int ctxMinor;
-@@ -1140,6 +1143,8 @@ public:
+@@ -1140,6 +1146,8 @@ public:
          uint drawIndirectMulti : 1;
          uint shaderDrawParameters : 1;
          uint imageLoadStore : 1;

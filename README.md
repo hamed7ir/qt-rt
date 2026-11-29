@@ -19,7 +19,7 @@ on the build server:
 | `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing) |
 | `F:\qt-rt\sdk\qt6-arm32-static-instr` | the counting build for profiling runs (apps linked with it write .profraw) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), thinlto + pgo (counts from the gl profiling run on the surface 2) |
-| `F:\qt-rt\sdk\qt6-arm32-static-gl-lto` | the gl sdk without pgo (for comparing) |
+| `F:\qt-rt\sdk\qt6-arm32-static-gl-lto` | the gl sdk without pgo (for comparing; from 11-28, before the shader cache fix) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl-instr` | the counting gl build for profiling runs |
 | `F:\qt-rt\sdk\qt6-x86-static-gl-test` | the gl sdk as x86, to run the gl tests on this server with venetium's x86 angle (test only) |
 
@@ -101,6 +101,12 @@ software renderer. on the surface 2 it holds 60 fps at less than half the cpu.
   `Qt RT: layers render without a depth-stencil buffer here`.
 - the qml jit runs on arm32 windows now. qt's jit writes thumb-2 code anyway, it was only switched off for
   windows. `QV4_FORCE_INTERPRETER=1` turns it off.
+- qt keeps compiled shaders between starts on opengl es 2.0 too (angle on d3d9, the tegras). before, every start
+  of a qt quick app compiled all of them again (0.6-0.7 s on the surface rt). the first start of an app fills
+  `%LOCALAPPDATA%\<app>\cache\qtpipelinecache-*` (QOpenGLShaderProgram: `qtshadercache-*`), the next ones load
+  from it. `QT_DISABLE_SHADER_DISK_CACHE=1` turns it off. after an angle or driver update the old binaries are
+  refused and compiled again. a cache file damaged on disk is not checked, so if an app ever fails at start
+  after a disk problem, delete its cache folder.
 - plain widgets still paint on the cpu, like in every qt 6 build. widgets apps (fort) stay on
   `qt6-arm32-static`: it's smaller and has pgo.
 - test switch: `QT_RT_FORCE_ARM32_GL=1` makes an x86 or x64 qt take the arm32 paths. with it the x86 test sdk
@@ -134,11 +140,15 @@ scripts\gl-build.ps1 -Mode arm32|x86       the gl sdk: qtbase (F:\qt-rt\src-gl, 
                                            qtdeclarative, the angle dlls; build dirs on D:\qt-rt-build
 scripts\gl-build.ps1 -Mode arm32-instr     the counting gl sdk (sdk\qt6-arm32-static-gl-instr) for pgo
 scripts\gl-build.ps1 -Mode arm32-pgo -Profdata <file> -Tag <t>   the gl sdk from the counts, in the counting dirs
+scripts\gl-build.ps1 -Mode arm32-pgo -Profdata <file> -Tag <t> -Incremental   after a source change: rebuild it there
+scripts\gl-build.ps1 -Mode arm32           the thinlto gl sdk (installs into sdk\qt6-arm32-static-gl-lto once that exists)
 scripts\build-gl-tests.cmd arm32|arm32-instr|x86   tests\qtrt-quick + tests\qtrt-glwidget against a gl sdk
                                            (arm32-instr: counting apps + the widgets tour and the probe)
 tools\make-gl-profile-kit.py <name>        gl profiling kit -> C:\handoff\<name>.zip
 tests\run-gl-checks.ps1                    the x86 gl tests on this server
+tests\run-gl-cache-checks.ps1              the shader cache on this server (x86, angle d3d9 = es 2.0, and es 3.0)
 tools\make-gl-kit.py <name>                gpu kit -> C:\handoff\<name>.zip
+tools\make-gl-kit.py <name> [tests] --kit kit-gl-cache   shader cache kit (cold / warm starts, no cache)
 ```
 
 the patches go on the official tarball with `git -c core.autocrlf=false apply` in the order of

@@ -131,8 +131,7 @@ his surface rt ran qtrt-gl-3 and qtrt-gl-bench-1 on 2026-11-28. every run fine (
   tegra 4). qt's gles2 backend only uses program binaries on es 3.0 (its comment: "do not bother with the old
   extensions like GL_OES_get_program_binary"), and angle on d3d9 is es 2.0. so qt quick's pipeline cache stays
   empty: the server's es 3.0 run writes one, the tablets never do. both tablets offer GL_OES_get_program_binary.
-  a small patch to `qrhigles2.cpp` could use it, then every start after the first skips most of that time. not
-  done yet.
+  fixed the next day, see "shader cache on es 2.0" below.
 - the bench lines from the surface rt have an empty gl_renderer, while the same tour fills it on the surface 2
   and on the server. the backend is opengl (qt quick says so, and the fps differ from the software runs). not
   explained yet. the next kit should log `qt.qpa.gl` in the bench too.
@@ -152,6 +151,51 @@ pgo on the tegra 3 (qtrt-gl-bench-1, the qml tour, 3 rounds each):
 the counts come from the surface 2. on the tegra 3's older cores (cortex-a9) pgo still wins the drawing and the
 start, but the js loop came out 3% slower. the pgo gl sdk stays the default. counts from a surface rt run, merged
 with the surface 2 ones, might win the js loop back. not worth a round on its own.
+
+## shader cache on es 2.0 (2026-11-29)
+
+qt quick compiled all its shaders on every start on the tablets. two causes, both in qt:
+
+- qt's shader disk cache (QOpenGLProgramBinaryCache, used by QOpenGLShaderProgram and by the gles2 rhi) has a
+  branch for es 2.0 contexts (GL_OES_get_program_binary), but only in opengles2 builds. the gl sdk is a desktop
+  opengl build that gets its es contexts from angle at run time. so on es 2.0 qt called the es 3.0 functions,
+  angle refused them, and nothing was ever saved. the check before it still said "supported".
+- qt quick's own pipeline cache (QRhiGles2) used program binaries only from es 3.0 on.
+
+angle on d3d9 is es 2.0, so both stayed empty. patch 0004 now builds the es 2.0 branch in every build, and lets
+QRhiGles2 use GL_OES_get_program_binary on es 2.0. angle checks a binary before it takes it (its own version, the
+renderer, the d3d adapter) and qt checks the gl strings, so an old cache after an angle or driver update just gets
+compiled again.
+
+on the server (x86 build of the same sources, angle d3d9 = es 2.0, `tests\run-gl-cache-checks.ps1`, a quiet run;
+pipeline_ms = the time qt spent making pipelines, link_ms = QOpenGLShaderProgram::link):
+
+| run | shader setup | first frame |
+|---|---|---|
+| qt quick, no cache | 85-120 ms | 224 ms |
+| qt quick with the cache: first start (fills it), next starts | 76 ms, then 3 ms | 199 ms, then 128-139 ms |
+| only qt's per-program cache: first start, next start | 106 ms, then 12 ms | |
+| the qml tour, its own cache: first start, next start | 101 ms, then 3 ms | |
+| QOpenGLWidget with cacheable shaders: first start, next start | 35 ms, then 3.5 ms | 432 ms, then 87 ms |
+| es 3.0 (d3d11 warp), qt's own path, still works | 57 ms, then 2 ms | |
+
+frames drawn from cached shaders look the same. on a busy server the numbers wander (a tour start once took 65 ms
+with every binary from the cache), so the tablets decide. with qt quick's pipeline cache on, qt saves only to it
+(one file, written when the app quits), not also to the per-program cache.
+
+a sonnet review (3 reviewers) found 8 points, checked by hand: fixed a forced re-save that could keep a stale entry,
+a file the driver refuses is now dropped (else every start tries it again), and kit / script points (the tour and
+the QOpenGLWidget got their own cache folders so their first start is cold, the -Incremental switch now checks the
+dirs are the pgo build of that profile). not a bug: an adopted native context reports es 2.0 and takes the OES
+calls, which angle also has on es 3.0. left as upstream: the cache files have no checksum. qt writes them with
+QSaveFile (flushed to disk, then renamed), so a dead battery can't leave half a file, but damage later on disk is
+not caught; then deleting the app's cache folder helps.
+
+device kit `C:\handoff\qtrt-gl-cache-1.zip` (`kit-gl-cache`, 14 runs, about 4 minutes): qt quick 3 times without a
+cache, 4 times with it (the first fills it), the per-program cache alone, the tour and the QOpenGLWidget in their
+own cache folders, the software renderer. every kit start gets new cache folders (`%LOCALAPPDATA%\qtrt-cache-*`).
+the events files also show why the surface rt's bench lines had no gl_renderer (the app now logs when the scene
+graph came up without a current context, and reads the strings at the first frame too).
 
 ## what draws today
 

@@ -2,7 +2,10 @@
 // widgets, so the window composes widgets and GL through the backing store's RHI path. After QTRT_SECONDS (default
 // 10) it writes one result line and grabFramebuffer() as a PNG, then quits. The result line: gl_renderer /
 // gl_version, first_frame_ms (process start -> first paintGL), fps and cpu_pct over the time after a 2 s warm-up
-// (cpu_pct: process cpu time in % of one core), shot_colours (distinct colours on a 32x32 grid: 1 = blank).
+// (cpu_pct: process cpu time in % of one core), shot_colours (distinct colours on a 32x32 grid: 1 = blank),
+// link_ms (compiling + linking the shaders, or loading them from Qt's shader disk cache: they are added as
+// cacheable shaders). QTRT_APP_NAME sets the application name, so a kit run gets its own cache folder
+// (%LOCALAPPDATA%\<name>\cache\qtshadercache-*).
 // A watchdog ends the process if it is still running 60 s after it should have quit.
 //   qtrt-glwidget.exe [--log <base>]   -> <base>.events.txt, <base>.result.txt, <base>.png (default: next to the exe)
 #include <QtCore/QElapsedTimer>
@@ -42,6 +45,7 @@ public:
     int warmFrames = -1;
     qint64 warmMs = -1;
     qint64 warmCpuMs = -1;
+    double linkMs = -1;
     QString renderer, version;
 
 protected:
@@ -51,7 +55,8 @@ protected:
         renderer = QString::fromLatin1(reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
         version = QString::fromLatin1(reinterpret_cast<const char *>(glGetString(GL_VERSION)));
         qInfo("GL_EXTENSIONS %s", reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS)));
-        m_program.addShaderFromSourceCode(QOpenGLShader::Vertex,
+        // cacheable: link() loads a program binary from Qt's disk cache when it has one, else compiles
+        m_program.addCacheableShaderFromSourceCode(QOpenGLShader::Vertex,
             "attribute vec2 pos;\n"
             "attribute vec3 col;\n"
             "uniform float angle;\n"
@@ -61,7 +66,7 @@ protected:
             "    gl_Position = vec4(c * pos.x - s * pos.y, s * pos.x + c * pos.y, 0.0, 1.0);\n"
             "    vcol = col;\n"
             "}\n");
-        m_program.addShaderFromSourceCode(QOpenGLShader::Fragment,
+        m_program.addCacheableShaderFromSourceCode(QOpenGLShader::Fragment,
             "#ifdef GL_ES\n"
             "precision mediump float;\n"
             "#endif\n"
@@ -69,8 +74,11 @@ protected:
             "void main() { gl_FragColor = vec4(vcol, 1.0); }\n");
         m_program.bindAttributeLocation("pos", 0);
         m_program.bindAttributeLocation("col", 1);
+        QElapsedTimer linkTimer;
+        linkTimer.start();
         if (!m_program.link())
             qWarning("qtrt-glwidget: shader link failed: %s", qPrintable(m_program.log()));
+        linkMs = linkTimer.nsecsElapsed() / 1000000.0;
     }
     void paintGL() override
     {
@@ -115,6 +123,8 @@ int main(int argc, char *argv[])
     sinceStart.start();
 
     QApplication app(argc, argv);
+    if (qEnvironmentVariableIsSet("QTRT_APP_NAME")) // its own shader cache folder (see the top)
+        QCoreApplication::setApplicationName(qEnvironmentVariable("QTRT_APP_NAME"));
 
     QWidget window;
     window.setWindowTitle(QStringLiteral("qtrt-glwidget"));
@@ -144,9 +154,10 @@ int main(int argc, char *argv[])
                 .arg(gl->renderer, gl->version)
                 + QStringLiteral("first_frame_ms=%1 frames=%2 fps=%3 cpu_pct=%4 ")
                 .arg(gl->firstFrameMs).arg(gl->frames).arg(fps, 0, 'f', 1).arg(cpuPct, 0, 'f', 0)
-                + QStringLiteral("shot=%1 shot_colours=%2 size=%3x%4\n")
+                + QStringLiteral("shot=%1 shot_colours=%2 size=%3x%4 link_ms=%5\n")
                 .arg(saved ? QStringLiteral("ok") : QStringLiteral("FAIL"))
-                .arg(qtrtgltest::shotColours(shot)).arg(shot.width()).arg(shot.height());
+                .arg(qtrtgltest::shotColours(shot)).arg(shot.width()).arg(shot.height())
+                .arg(gl->linkMs, 0, 'f', 1);
         QFile out(base + QStringLiteral(".result.txt"));
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
             out.write(line.toUtf8());
