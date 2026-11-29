@@ -73,7 +73,7 @@ the scene got 13 more antialiased round shapes with borders (one spinning).
 - the threaded render loop works on angle d3d9 (stable, same frames), at 10 points more cpu. it only pays off
   when the gui thread is busy (js, layouts); the basic loop stays the default for now.
 
-still open: the surface rt (tegra 3, rt 8.1) has not run a gl kit.
+the surface rt's run has its own section below.
 
 ## pgo for the gl sdk (step 5, started 2026-11-28)
 
@@ -101,11 +101,57 @@ bench (qtrt-gl-bench-1, the qml tour, surface 2 / 15035, 3 rounds each, every ru
 
 smaller gains than pgo gave the widgets sdk (-14% on widget work): on the gpu path much of the time is in angle
 (venetium builds it without pgo) and the driver, and the jit writes its own code. the pgo gl sdk stays the
-default. still open: the surface rt (tegra 3, rt 8.1) has not run a gl kit; qt quick shapes and multieffect are
-untested on shader model 2. what it answers: the angle backend the
-probe picks, d3d9 shader model 2 vs qt quick's shaders, depth-stencil on the tegra's d3d9 driver (the
-`GL_EXTENSIONS` line and the "layers render without a depth-stencil buffer" warning in the events files),
-gpu vs software renderer fps, and the qml jit vs the interpreter.
+default. still open: qt quick shapes and multieffect are untested on shader model 2.
+
+## the surface rt (tegra 3, windows rt 8.1)
+
+his surface rt ran qtrt-gl-3 and qtrt-gl-bench-1 on 2026-11-28. every run fine (exit 0), no unexpected warning.
+
+| run | fps | cpu (one core) | first frame | js loop |
+|---|---|---|---|---|
+| qt quick, gpu, basic render loop | 58-59 | 75-82% | 1.2 s | 195-205 ms |
+| qt quick, gpu, jit off | 59 | 75% | 1.2 s | 825 ms |
+| qt quick, gpu, threaded render loop | 56.5 | 91% | 1.4 s | 203 ms |
+| qt quick, software renderer | 15 | 98-99% | 0.6 s | 197-201 ms |
+| QOpenGLWidget, gpu | 58-60 | 27-28% | 0.4 s | - |
+
+- the probe picked d3d9 here too (no d3d11 device at feature level 9_3, 0x887a0004). angle runs on the tegra 3's
+  d3d9ex driver with vs_2_0 / ps_2_0.
+- on the tegra 3 the gpu matters most: qt quick draws 58-59 fps instead of 15 on the software renderer, about
+  4x, and uses less cpu doing it.
+- every frame draws right: antialiased shapes without streaks, distance field text, the shader effect, the
+  tour's controls and popups.
+- the tegra 3's d3d9 driver has depth textures too, so layers keep their depth-stencil buffer.
+- the qml jit runs on rt 8.1: the js loop is 4x faster than the interpreter. with the jit off the start took
+  about as long here (1.2 s), unlike on the surface 2 (one run each).
+- the first run after unpacking is slow (2.9 s to the first frame, 45 fps): reading libGLESv2.dll from the flash
+  took 1.3 s. later runs get it from the file cache. every folder with its own angle copy pays this once.
+- the threaded render loop works, at 10 points more cpu and a little less fps. the basic loop stays the default.
+- found: qt quick compiles all its shaders on every start, 0.6-0.7 s per run on the tegra 3 (0.26-0.28 s on the
+  tegra 4). qt's gles2 backend only uses program binaries on es 3.0 (its comment: "do not bother with the old
+  extensions like GL_OES_get_program_binary"), and angle on d3d9 is es 2.0. so qt quick's pipeline cache stays
+  empty: the server's es 3.0 run writes one, the tablets never do. both tablets offer GL_OES_get_program_binary.
+  a small patch to `qrhigles2.cpp` could use it, then every start after the first skips most of that time. not
+  done yet.
+- the bench lines from the surface rt have an empty gl_renderer, while the same tour fills it on the surface 2
+  and on the server. the backend is opengl (qt quick says so, and the fps differ from the software runs). not
+  explained yet. the next kit should log `qt.qpa.gl` in the bench too.
+
+pgo on the tegra 3 (qtrt-gl-bench-1, the qml tour, 3 rounds each):
+
+| | thinlto | pgo | change |
+|---|---|---|---|
+| gpu fps (the tour stays under 60 here) | 51.8 | 52.5 | +1.4% (ahead in every round) |
+| gpu cpu use | 61.0% | 60.7% | same |
+| gpu first frame | 1424 ms | 1359 ms | -5% |
+| software renderer fps | 40.9 | 42.3 | +3.4% (ahead in every round) |
+| software renderer cpu use | 55.0% | 53.7% | -2% |
+| software renderer first frame | 521 ms | 487 ms | -7% |
+| js loop (jit) | 196-199 ms | 202-205 ms | +3% (slower in every round) |
+
+the counts come from the surface 2. on the tegra 3's older cores (cortex-a9) pgo still wins the drawing and the
+start, but the js loop came out 3% slower. the pgo gl sdk stays the default. counts from a surface rt run, merged
+with the surface 2 ones, might win the js loop back. not worth a round on its own.
 
 ## what draws today
 

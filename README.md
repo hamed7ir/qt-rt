@@ -86,7 +86,9 @@ qt quick: qt's d3d11 backend needs shader model 5, and the tegras have feature l
 
 `F:\qt-rt\sdk\qt6-arm32-static-gl` draws qt quick and QOpenGLWidget on the gpu. qt 6 dropped angle in 2020.
 patch 0004 brings it back into the windows platform plugin (ported from krita's qt 6 fork), and
-`patches\qtdeclarative` makes qt quick use it on arm32. the plan and the research: `docs\gpu-plan.md`.
+`patches\qtdeclarative` makes qt quick use it on arm32. the plan, the research and the device results:
+`docs\gpu-plan.md`. on the surface rt (tegra 3, rt 8.1) qt quick draws 58-59 fps on the gpu against 15 on the
+software renderer. on the surface 2 it holds 60 fps at less than half the cpu.
 
 - angle comes from venetium (the v1.4 rt 8.x package): `angle\libEGL.dll` and `angle\libGLESv2.dll` in the
   sdk. put both next to the app's exe. qt loads them at run time, so the exe doesn't import them, and an app
