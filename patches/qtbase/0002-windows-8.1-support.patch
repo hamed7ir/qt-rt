@@ -676,7 +676,7 @@ index 64175c3..29dee1d 100644
  
      m_fonts[SystemFont] = new QFont(QWindowsFontDatabase::systemDefaultFont());
 diff --git a/src/plugins/platforms/windows/qwindowswindow.cpp b/src/plugins/platforms/windows/qwindowswindow.cpp
-index ac396ee..7b2ad27 100644
+index ac396ee..497e11d 100644
 --- a/src/plugins/platforms/windows/qwindowswindow.cpp
 +++ b/src/plugins/platforms/windows/qwindowswindow.cpp
 @@ -3,6 +3,7 @@
@@ -781,6 +781,19 @@ index ac396ee..7b2ad27 100644
          const UINT titleBarDpi = windowDpi ? windowDpi : UINT(QWindowsScreen::baseDpi);
          m_iconSmall = createHIcon(icon, titleBarDpi, SM_CXSMICON, SM_CYSMICON);
  
+@@ -3919,6 +3920,12 @@ enum : WORD {
+ 
+ bool QWindowsWindow::setDarkBorderToWindow(HWND hwnd, bool d)
+ {
++    // Qt RT: the immersive dark mode attribute exists from Windows 10 1809 on (19, from 20H1 20). Before
++    // that (Windows 8.1, Windows 10 15035) both calls fail for every window: skip them, without the warning.
++    static const bool haveAttribute =
++            QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows10_1809;
++    if (!haveAttribute)
++        return false;
+     const BOOL darkBorder = d ? TRUE : FALSE;
+     const bool ok =
+         SUCCEEDED(DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, &darkBorder, sizeof(darkBorder)))
 diff --git a/src/plugins/tls/schannel/qtls_schannel.cpp b/src/plugins/tls/schannel/qtls_schannel.cpp
 index c5fc302..39fe183 100644
 --- a/src/plugins/tls/schannel/qtls_schannel.cpp

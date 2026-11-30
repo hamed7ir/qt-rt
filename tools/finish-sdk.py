@@ -1,8 +1,12 @@
-# Qt RT SDK: after `cmake --install`, puts the licence texts, the source note and a short readme into an SDK.
+# Qt RT SDK: after `cmake --install`, puts the licence texts, the source note and a short readme into an SDK,
+# and makes it relocatable (run it after every install: the install writes the absolute paths back).
 #   python -I finish-sdk.py <sdk prefix> <build dir> [module ...] [--note-only]   (modules default: qtbase)
 # Qt is LGPL-3 / GPL: the licence texts (each module's LICENSES folder) and the 3rd-party attributions
 # (qt_attribution.json) go to <sdk>/LICENSES/<module>/; QT-RT-SOURCE.txt says what it was built from.
-import datetime, glob, hashlib, os, shutil, subprocess, sys
+# Relocatable: the toolchain file goes into the sdk (lib/cmake/Qt6/qtrt) and qt.toolchain.cmake loads that copy;
+# the host tools are found as a sibling folder named host-x64 (Qt6Dependencies.cmake, bin\*.bat), like
+# target_qt.conf's HostPrefix=../../host-x64 already does. So the sdk folders and host-x64 can move together.
+import datetime, glob, hashlib, os, re, shutil, subprocess, sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = 'F:/qt-rt/src'
@@ -79,6 +83,55 @@ def main():
         f.write('\n'.join(lines))
     shutil.copy2(os.path.join(REPO, 'README.md'), os.path.join(sdk, 'README-qt-rt.md'))
     print('licences + QT-RT-SOURCE.txt + README-qt-rt.md written to', sdk)
+    relocate(sdk)
+
+
+def rewrite(path, pattern, repl, what):
+    text = open(path, encoding='utf-8', newline='').read()
+    new, n = re.subn(pattern, repl, text)
+    if n == 0 and repl.replace('\\\\', '\\') not in text:
+        sys.exit('relocate: %s not found in %s' % (what, path))
+    if new != text:
+        open(path, 'w', encoding='utf-8', newline='').write(new)
+    return n
+
+
+def relocate(sdk):
+    qt6 = os.path.join(sdk, 'lib', 'cmake', 'Qt6')
+    dst = os.path.join(qt6, 'qtrt')
+    os.makedirs(dst, exist_ok=True)
+    for f in ('thumbv7a-windows-rt24.cmake', 'qtrt-rules-override.cmake'):
+        shutil.copy2(os.path.join(REPO, 'cmake', f), os.path.join(dst, f))
+    # the toolchain qt-cmake.bat chain-loads: the copy in the sdk instead of the repo it was configured with
+    rewrite(os.path.join(qt6, 'qt.toolchain.cmake'),
+            r'set\(__qt_initially_configured_toolchain_file "[^"]*"\)',
+            'set(__qt_initially_configured_toolchain_file "${CMAKE_CURRENT_LIST_DIR}/qtrt/thumbv7a-windows-rt24.cmake")',
+            'the chain-loaded toolchain file')
+    # the host tools: the sibling folder host-x64 (QT_HOST_PATH, set or in the environment, still wins)
+    deps = os.path.join(qt6, 'Qt6Dependencies.cmake')
+    rewrite(deps, r'set\(__qt_platform_initial_qt_host_path "[^"]*"\)',
+            'get_filename_component(__qt_platform_initial_qt_host_path '
+            '"${CMAKE_CURRENT_LIST_DIR}/../../../../host-x64" ABSOLUTE)', 'the initial host path')
+    rewrite(deps, r'set\(__qt_platform_initial_qt_host_path_cmake_dir "[^"]*"\)',
+            'set(__qt_platform_initial_qt_host_path_cmake_dir "${__qt_platform_initial_qt_host_path}/lib/cmake")',
+            'the initial host cmake dir')
+    # gl sdk: angle is loaded at run time and nothing links libEGL, so the gui-private module file loses the
+    # configure-time angle folder of this server (QMAKE_USE += egl would otherwise link libEGL statically)
+    gp = os.path.join(sdk, 'mkspecs', 'modules', 'qt_lib_gui_private.pri')
+    if os.path.isfile(gp):
+        text = open(gp, encoding='utf-8', newline='').read()
+        new = re.sub(r'(?m)^(QMAKE_INCDIR_EGL|QMAKE_LIBS_EGL) = [^\r\n]*', r'\1 =', text)
+        if new != text:
+            open(gp, 'w', encoding='utf-8', newline='').write(new)
+    # bin\qmake.bat, qtpaths.bat, ...: the host exes next to this sdk
+    n = 0
+    for bat in glob.glob(os.path.join(sdk, 'bin', '*.bat')):
+        text = open(bat, encoding='utf-8', newline='').read()
+        new = re.sub(r'(?i)"?[A-Z]:[\\/][^"\s]*?[\\/]host-x64[\\/]([^"\s]+\.exe)"?', r'"%~dp0..\\..\\host-x64\\\1"', text)
+        if new != text:
+            open(bat, 'w', encoding='utf-8', newline='').write(new)
+            n += 1
+    print('relocatable: toolchain copy, host path, %d .bat wrappers' % n)
 
 
 main()

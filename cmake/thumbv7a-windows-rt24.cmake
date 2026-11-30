@@ -1,7 +1,8 @@
 # CMake toolchain: ARM32 Windows desktop (thumbv7a-pc-windows-msvc) with llvm-rt2.4 clang-cl + lld-link.
 # Used to build the Qt RT SDK and the apps that link against it.
 #
-#   cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=D:/repo/qt-rt/cmake/thumbv7a-windows-rt24.cmake ...
+#   cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=D:/repo/qt-rt/cmake/thumbv7a-windows-rt24.cmake ...   (Qt itself)
+#   <sdk>\bin\qt-cmake.bat -G Ninja ...                                                      (apps)
 #
 # Cache options:
 #   QTRT_LTO        ON    ThinLTO (-flto=thin). Static Qt libs then hold LLVM bitcode, so link them with
@@ -13,22 +14,59 @@
 #
 # Targets RT 8.1 (NT 6.3) and Windows 10 ARM32 15035: every PE gets subsystem version 6.02,
 # the CRT is linked statically (/MT) by default.
+#
+# Tool locations: QTRT_LLVM (llvm rt2.4), QTRT_MSVC (MSVC 14.44 with its ARM libraries), QTRT_WINSDK +
+# QTRT_WINSDK_VER (Windows SDK 10.0.19041, the last one with ARM32 libraries), QTRT_LTO_CACHE: as -D options or
+# environment variables of the same names. Without either: the build server's folders. QTRT_MSVC and
+# QTRT_WINSDK must have no spaces (make junctions: mklink /J C:\tc\msvc "C:\Program Files\...\MSVC\14.44.35207").
+# A copy of this file and qtrt-rules-override.cmake sits in every Qt RT SDK (lib/cmake/Qt6/qtrt), which the
+# SDK's qt-cmake.bat loads.
 include_guard(GLOBAL)
 
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR ARM)
 
-set(QTRT_LLVM "F:/cr/rt24-cr" CACHE PATH "llvm-rt2.4 toolchain folder")
-set(QTRT_MSVC "F:/qt-rt/tc/msvc" CACHE PATH "MSVC 14.44 tools folder (junction, no spaces)")
-set(QTRT_WINSDK "F:/qt-rt/tc/winsdk" CACHE PATH "Windows Kits 10 folder (junction, no spaces)")
-set(QTRT_WINSDK_VER "10.0.19041.0" CACHE STRING "Windows SDK with ARM32 libraries (26100 has none)")
+# the environment variable if set, else the given default
+function(_qtrt_default var dflt)
+    if(DEFINED ENV{${var}} AND NOT "$ENV{${var}}" STREQUAL "")
+        file(TO_CMAKE_PATH "$ENV{${var}}" dflt)
+    endif()
+    set(_qtrt_dflt_${var} "${dflt}" PARENT_SCOPE)
+endfunction()
+_qtrt_default(QTRT_LLVM "F:/cr/rt24-cr")
+_qtrt_default(QTRT_MSVC "F:/qt-rt/tc/msvc")
+_qtrt_default(QTRT_WINSDK "F:/qt-rt/tc/winsdk")
+_qtrt_default(QTRT_WINSDK_VER "10.0.19041.0")
+# the app links' ThinLTO cache: the build server's folder when it is there, else none
+set(_qtrt_cache "")
+if(EXISTS "F:/qt-rt/ltocache")
+    set(_qtrt_cache "F:/qt-rt/ltocache")
+endif()
+_qtrt_default(QTRT_LTO_CACHE "${_qtrt_cache}")
+
+set(QTRT_LLVM "${_qtrt_dflt_QTRT_LLVM}" CACHE PATH "llvm-rt2.4 toolchain folder")
+set(QTRT_MSVC "${_qtrt_dflt_QTRT_MSVC}" CACHE PATH "MSVC 14.44 tools folder (junction, no spaces)")
+set(QTRT_WINSDK "${_qtrt_dflt_QTRT_WINSDK}" CACHE PATH "Windows Kits 10 folder (junction, no spaces)")
+set(QTRT_WINSDK_VER "${_qtrt_dflt_QTRT_WINSDK_VER}" CACHE STRING "Windows SDK with ARM32 libraries (26100 has none)")
+if(NOT EXISTS "${QTRT_LLVM}/bin/clang-cl.exe")
+    message(FATAL_ERROR "thumbv7a-windows-rt24: no llvm rt2.4 in '${QTRT_LLVM}' (bin/clang-cl.exe). "
+                        "Set QTRT_LLVM (environment variable or -DQTRT_LLVM=).")
+endif()
+if(NOT EXISTS "${QTRT_MSVC}/lib/arm/libcmt.lib")
+    message(FATAL_ERROR "thumbv7a-windows-rt24: no MSVC ARM32 libraries in '${QTRT_MSVC}' (lib/arm/libcmt.lib). "
+                        "Set QTRT_MSVC (environment variable or -DQTRT_MSVC=).")
+endif()
+if(NOT EXISTS "${QTRT_WINSDK}/Lib/${QTRT_WINSDK_VER}/um/arm/kernel32.lib")
+    message(FATAL_ERROR "thumbv7a-windows-rt24: no Windows SDK ${QTRT_WINSDK_VER} ARM32 libraries in '${QTRT_WINSDK}'. "
+                        "Set QTRT_WINSDK / QTRT_WINSDK_VER (environment variables or -D).")
+endif()
 set(QTRT_LTO ON CACHE BOOL "ThinLTO")
 set(QTRT_PGO "off" CACHE STRING "off | gen | use")
 set_property(CACHE QTRT_PGO PROPERTY STRINGS off gen use)
 set(QTRT_PROFDATA "" CACHE FILEPATH "merged profile for QTRT_PGO=use")
 set(QTRT_LTO_JOBS 4 CACHE STRING "lld-link /opt:lldltojobs")
 set(QTRT_PDB ON CACHE BOOL "write PDBs for linked binaries")
-set(QTRT_LTO_CACHE "F:/qt-rt/ltocache" CACHE PATH "ThinLTO cache for app links (empty = none)")
+set(QTRT_LTO_CACHE "${_qtrt_dflt_QTRT_LTO_CACHE}" CACHE PATH "ThinLTO cache for app links (empty = none)")
 
 # try_compile() projects get the same settings
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES

@@ -25,10 +25,10 @@ index 0000000..8e9c422
 +QMAKE_CXXFLAGS += $$QTRT_PGO_USE_FLAGS
 diff --git a/mkspecs/win32-arm-clang-rt24/qmake.conf b/mkspecs/win32-arm-clang-rt24/qmake.conf
 new file mode 100644
-index 0000000..131eb2f
+index 0000000..ecae721
 --- /dev/null
 +++ b/mkspecs/win32-arm-clang-rt24/qmake.conf
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,113 @@
 +#
 +# qmake configuration for win32-arm-clang-rt24 (Qt RT SDK)
 +#
@@ -40,15 +40,32 @@ index 0000000..131eb2f
 +# linked by rt2.4 lld-link (QMAKE_LINK below). PGO: CONFIG += qtrt_pgo_gen, or
 +# CONFIG += qtrt_pgo_use QTRT_PROFDATA=<file.profdata> (see mkspecs/features/qtrt_pgo_*.prf).
 +#
-+# Other tool locations: qmake QTRT_LLVM=... QTRT_MSVC=... QTRT_WINSDK=... QTRT_WINSDK_VER=...
++# Tool locations: qmake QTRT_LLVM=... QTRT_MSVC=... QTRT_WINSDK=... QTRT_WINSDK_VER=... QTRT_LTO_CACHE=...,
++# or environment variables of the same names (handy when another build runs qmake, like vlc's configure).
++# Without either: the build server's folders. QTRT_MSVC and QTRT_WINSDK must have no spaces (use junctions).
 +#
 +
++isEmpty(QTRT_LLVM):       QTRT_LLVM       = $$(QTRT_LLVM)
 +isEmpty(QTRT_LLVM):       QTRT_LLVM       = F:/cr/rt24-cr
++isEmpty(QTRT_MSVC):       QTRT_MSVC       = $$(QTRT_MSVC)
 +isEmpty(QTRT_MSVC):       QTRT_MSVC       = F:/qt-rt/tc/msvc
++isEmpty(QTRT_WINSDK):     QTRT_WINSDK     = $$(QTRT_WINSDK)
 +isEmpty(QTRT_WINSDK):     QTRT_WINSDK     = F:/qt-rt/tc/winsdk
++isEmpty(QTRT_WINSDK_VER): QTRT_WINSDK_VER = $$(QTRT_WINSDK_VER)
 +isEmpty(QTRT_WINSDK_VER): QTRT_WINSDK_VER = 10.0.19041.0
-+# ThinLTO cache shared by every app link (the Qt parts mostly come out of it)
-+isEmpty(QTRT_LTO_CACHE):  QTRT_LTO_CACHE  = F:/qt-rt/ltocache
++QTRT_LLVM   = $$replace(QTRT_LLVM, \\\\, /)
++QTRT_MSVC   = $$replace(QTRT_MSVC, \\\\, /)
++QTRT_WINSDK = $$replace(QTRT_WINSDK, \\\\, /)
++!exists($$QTRT_LLVM/bin/clang-cl.exe): \
++    error("win32-arm-clang-rt24: no llvm rt2.4 in '$$QTRT_LLVM' (bin/clang-cl.exe). Set QTRT_LLVM.")
++!exists($$QTRT_MSVC/lib/arm/libcmt.lib): \
++    error("win32-arm-clang-rt24: no MSVC ARM32 libraries in '$$QTRT_MSVC' (lib/arm/libcmt.lib). Set QTRT_MSVC.")
++!exists($$QTRT_WINSDK/Lib/$$QTRT_WINSDK_VER/um/arm/kernel32.lib): \
++    error("win32-arm-clang-rt24: no Windows SDK $$QTRT_WINSDK_VER ARM32 libraries in '$$QTRT_WINSDK'. Set QTRT_WINSDK.")
++# ThinLTO cache shared by every app link (the Qt parts mostly come out of it): QTRT_LTO_CACHE, else the build
++# server's folder when it is there, else none
++isEmpty(QTRT_LTO_CACHE):  QTRT_LTO_CACHE  = $$(QTRT_LTO_CACHE)
++isEmpty(QTRT_LTO_CACHE):exists(F:/qt-rt/ltocache): QTRT_LTO_CACHE = F:/qt-rt/ltocache
 +
 +# the host qmake takes x86_64 from its own build; this spec is 32-bit ARM (no WIN64)
 +QMAKE_TARGET.arch       = arm
@@ -115,8 +132,9 @@ index 0000000..131eb2f
 +                          /LIBPATH:$$QTRT_WINSDK/Lib/$$QTRT_WINSDK_VER/ucrt/arm \
 +                          /LIBPATH:$$QTRT_WINSDK/Lib/$$QTRT_WINSDK_VER/um/arm \
 +                          /mllvm:-disable-loop-idiom-strlen /mllvm:-disable-loop-idiom-wcslen \
-+                          /opt:lldltojobs=4 /lldltocache:$$QTRT_LTO_CACHE \
-+                          /lldltocachepolicy:cache_size_bytes=8g:prune_after=336h
++                          /opt:lldltojobs=4
++!isEmpty(QTRT_LTO_CACHE): \
++    QMAKE_LFLAGS       += /lldltocache:$$QTRT_LTO_CACHE /lldltocachepolicy:cache_size_bytes=8g:prune_after=336h
 +# release links keep a PDB for crash stacks from the devices
 +QMAKE_LFLAGS_RELEASE    = /OPT:REF /OPT:ICF /INCREMENTAL:NO /DEBUG
 +QMAKE_LFLAGS_CONSOLE    = /SUBSYSTEM:CONSOLE,6.02

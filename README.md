@@ -16,10 +16,9 @@ on the build server:
 |---|---|
 | `F:\qt-rt\sdk\host-x64` | x64 host qt: moc, rcc, uic, qmake, lrelease, lupdate, ... (msvc) |
 | `F:\qt-rt\sdk\qt6-arm32-static` | static arm32 qtbase + qtsvg, /MT, thinlto + pgo (counts from the surface 2), use this one |
-| `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing) |
+| `F:\qt-rt\sdk\qt6-arm32-static-lto` | the same without pgo (for comparing; from 11-28, without the later fixes) |
 | `F:\qt-rt\sdk\qt6-arm32-static-instr` | the counting build for profiling runs (apps linked with it write .profraw) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl` | the gl sdk: arm32 qtbase with opengl es through angle, qtshadertools, qtdeclarative (qml, qt quick, controls, qml jit), qtsvg, thinlto + pgo (counts from the gl profiling run on the surface 2) |
-| `F:\qt-rt\sdk\qt6-arm32-static-gl-lto` | the gl sdk without pgo (for comparing; from 11-28, before the shader cache fix; tier 2 of `cleanup\cleanup-qtrt.ps1` removes it) |
 | `F:\qt-rt\sdk\qt6-arm32-static-gl-instr` | the counting gl build for profiling runs |
 | `F:\qt-rt\sdk\qt6-x86-static-gl-test` | the gl sdk as x86, to run the gl tests on this server with venetium's x86 angle (test only) |
 
@@ -54,14 +53,21 @@ F:\qt-rt\sdk\qt6-arm32-static\bin\qmake.bat <app>.pro "CONFIG-=debug_and_release
 nmake
 ```
 
-the spec carries every path itself, so no vcvars is needed (an x64 vcvars environment doesn't hurt).
+the spec and the toolchain file carry every path, so no vcvars is needed (an x64 vcvars environment doesn't
+hurt). the tool folders come from `QTRT_LLVM` (llvm rt2.4), `QTRT_MSVC` (msvc 14.44 with its arm libraries),
+`QTRT_WINSDK` (windows sdk 10.0.19041) and `QTRT_LTO_CACHE`: environment variables, or `-D` options for cmake
+and `NAME=value` arguments for qmake. without them it uses this server's folders, and stops with a message
+when a tool is missing. msvc and the windows sdk need paths without spaces (junctions).
 pgo: `CONFIG+=qtrt_pgo_gen` for a counting build, `CONFIG+=qtrt_pgo_use QTRT_PROFDATA=<file>` for the
 final one. cmake: `-DQTRT_PGO=gen` or `-DQTRT_PGO=use -DQTRT_PROFDATA=<file>`.
 
 every exe and dll gets pe subsystem version 6.02, so rt 8.1 loads it.
 
+the sdks move: each one carries the toolchain file (`lib\cmake\Qt6\qtrt`) and finds the host tools in a
+sibling folder named `host-x64`. keep `qt6-arm32-static`, `qt6-arm32-static-gl` and `host-x64` side by side.
+
 app links share a thinlto cache in `F:\qt-rt\ltocache` (8 gb at most, two weeks), so after the first link
-an app relinks in seconds instead of minutes.
+an app relinks in seconds instead of minutes. elsewhere there is no cache unless `QTRT_LTO_CACHE` names one.
 
 ## pgo
 
@@ -84,6 +90,13 @@ what 8.1 has. on top of that: per monitor dpi v1 when v2 is missing, the gdi fon
 `QT_WIN_SERVER_2016_COMPAT` switch (schannel falls back to the old credentials, so https works on 8.1).
 
 test switch: `QT_RT_FORCE_WIN81_FALLBACKS=1` makes a qt app take the 8.1 paths on a windows 10/11 pc.
+
+on the surface rt (windows rt 8.1, 9600.20778) the widgets sdk passed its kit (qtrt-test-3, 11-29): the probe's
+40 checks with no fail in both builds (cmake and qmake: per monitor dpi, 192 fonts through the gdi font
+database, styles, sqlite, xml, threads, c++ exceptions, images with svg, https with tls 1.2 through schannel's
+8.1 fallback), the tour's 47 steps, the gallery, and qtrt-vlcqt's 10 checks. the tablet's own authz.dll and
+mscms.dll have every function the apps import. left: every window logs "unable to set light window border" (a
+windows 10 1809+ dwm setting), harmless; the https line shows no cipher name on 8.1.
 
 qt quick: qt's d3d11 backend needs shader model 5, and the tegras have feature level 9_1. in
 `qt6-arm32-static` qt quick only has its software renderer; the gl sdk below draws it on the gpu.
@@ -165,6 +178,12 @@ tests\run-gl-checks.ps1                    the x86 gl tests on this server
 tests\run-gl-cache-checks.ps1              the shader cache on this server (x86, angle d3d9 = es 2.0, and es 3.0)
 tools\make-gl-kit.py <name>                gpu kit -> C:\handoff\<name>.zip
 tools\make-gl-kit.py <name> [tests] --kit kit-gl-cache   shader cache kit (cold / warm starts, no cache)
+tools\make-release.py <tag>                release zips (both sdks, host-x64, source) + notes + sha256 ->
+                                           C:\handoff\qt-rt-<tag> (notes: docs\release-notes-<tag>.md)
+tests\run-release-check.py <release> <work>   unpacks the zips into <work> and builds from them alone
+release\publish-release.cmd                in the release folder (make-release copies it there): double-click to
+                                           publish on github.com/hamed7ir/qt-rt; checks first, asks once, every
+                                           step skips what is done; -DryRun works in a copy and changes nothing
 ```
 
 the patches go on the official tarball with `git -c core.autocrlf=false apply` in the order of

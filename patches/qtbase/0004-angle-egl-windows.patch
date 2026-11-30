@@ -3088,7 +3088,7 @@ index db17a95..f0075ec 100644
  
      static QWindowsOpenGLTester::Renderers  supportedRenderers(Renderer requested);
 diff --git a/src/plugins/platforms/windows/qwindowswindow.cpp b/src/plugins/platforms/windows/qwindowswindow.cpp
-index 7b2ad27..752e174 100644
+index 497e11d..e4766ec 100644
 --- a/src/plugins/platforms/windows/qwindowswindow.cpp
 +++ b/src/plugins/platforms/windows/qwindowswindow.cpp
 @@ -16,11 +16,7 @@
@@ -3163,7 +3163,7 @@ index 7b2ad27..752e174 100644
  }
  
  bool QWindowsWindow::handleWmPaint(HWND hwnd, UINT message,
-@@ -4012,8 +4025,13 @@ void *QWindowsWindow::surface(void *nativeConfig, int *err)
+@@ -4018,8 +4031,13 @@ void *QWindowsWindow::surface(void *nativeConfig, int *err)
  #endif
  #ifndef QT_NO_OPENGL
      if (!m_surface) {
